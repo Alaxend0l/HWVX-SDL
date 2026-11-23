@@ -49,7 +49,7 @@ bottom:
 | Saves | **Import saves...** and its preview (below) |
 | Convert | converting to `.xdl`: coming later |
 | Mods | coming later |
-| Settings | what `graphics.cfg` holds beyond the game's own Graphics menu, in sub-tabs (left/right on a row switches them; the last one shown is remembered): Display (windowed or fullscreen, renderer `renderer=`, resolution scale `resscale=`, PC textures `pctextures=`, draw distance `drawdist=`, split-screen detail `splitlod=`), Audio (stereo: `stereo=gc` the GameCube/PS2 pan, or `stereo=pc` the PC's wider one; movies `movies=`), Controls (mouse steering `mousesteer=`, button prompts `prompts=`), Game (main menu `mainmenu=`);
+| Settings | what `graphics.cfg` holds beyond the game's own Graphics menu, in sub-tabs (left/right on a row switches them; the last one shown is remembered): Display (windowed or fullscreen, renderer `renderer=`, resolution scale `resscale=`, PC textures `pctextures=`, draw distance `drawdist=`, split-screen detail `splitlod=`), Audio (stereo: `stereo=gc` the GameCube/PS2 pan, or `stereo=pc` the PC's wider one; movies `movies=`), Controls (mouse steering `mousesteer=`, button prompts `prompts=`), Game (main menu `mainmenu=`, jam fix `jamfix=on|off`, default off, fall guard `fallfix=on|off`, default off; both are on by themselves in a round with more than 8 cars, which is more than the release can put in one arena);
 | Credits | the project (MIT licence, the repository, your own copy of the game needed), what the game is built with and each one's licence (SDL3, Mbed TLS, miniaudio, stb_vorbis, stb_image, the Input Prompts glyphs), FFmpeg's LGPL line with whether the movies found it and which release, and where the licence texts are; up/down, the d-pad or stick and the mouse wheel scroll it |
 
 The launcher opens every time the game starts, unless you tick
@@ -262,6 +262,54 @@ focus; demos and input playback ignore it. Testing:
 `HWVX_MOUSE_INJECT="dx,dy,btn*frames;..."` plays mouse moves and buttons
 (`-`, `l`, `r`, `lr`) from the first frame the mouse is captured, without
 taking the real mouse (`src/port/pad.c`).
+
+The jam fix (off by default: Jam fix on the launcher's Settings page,
+`jamfix=on` in `graphics.cfg`, or `HWVX_JAMFIX=1`; `=0` turns it off; and on by
+itself in a round with more than 8 cars, which is more than the release can put
+in one arena - its four player slots with its three AI opponents, or one player
+with the six AI tiles a Battle world offers) is for a glitch that ships in the
+original game: a frame is advanced in sub-steps, and a car wedged between two
+things makes those sub-steps collapse to tens of nanoseconds while the corner's
+speed is measured as the distance its position moved divided by that time. One
+rounding step of a float position over tens of nanoseconds is a speed of
+thousands; the impulse solver believes it, kicks harder every sub-step, and
+when the frame gives up after 102 of them it integrates the speed it invented -
+the car leaves the level at tens of thousands of units per second, which is the
+Atom Blaster launch (`docs-pending/atom-blaster-oob-jam.md` measured it). In a
+Battle with more cars than the release's 3 AI opponents it happens several times
+a second, and the frame time goes with it; it is in the release at its own car
+count too, just rare there. On: a corner that has not moved past the position's
+own rounding counts as resting, a corner velocity past what the car's own speed
+and spin account for is taken back to it, a run of eight sub-steps shorter than
+a real slice of the frame ends that frame instead of running all 102 of them,
+and a frame that does run them out caps the cars' speed and spin instead of
+launching them (`src/game/CarA.c`, `src/game/ThingManager.c`). Off, the
+collision code is the release's exactly, which is what the attract demo and the
+frame-identical tests run against.
+
+The fall guard (off by default: Fall guard on the launcher's Settings page,
+`fallfix=on` in `graphics.cfg`, or `HWVX_FALLFIX=1`; `=0` turns it off, and the
+same more-than-8-cars rule as the jam fix) is for the other half of the same
+glitch, and for a hole that is in the original game on its own. The only way
+the game brings a car back is a record in the level's data: a Teleporter with
+flag bit 4, a "kill plane", is one height and a destination, and a car below it
+takes its damage and is moved. Half the worlds have none - Underworld has no
+teleporters at all, and neither do five of the Battle arenas - and below the
+terrain grid there is nothing to stop a car: the grid answers a square outside
+itself with an empty cell. So the car falls, with gravity added every frame and
+no terminal speed anywhere, and since its health never reaches 0 nothing
+releases it and no respawn timer starts: it falls for the rest of the round
+with the camera behind it. On, a car below the bottom of its world's collision
+grid, or 10,000 units from its centre (the distance the game's own plane code
+calls gone), is put back on the tile it started from: stopped, damaged by 100 as
+a plane would (never below 1, so it is never a kill for the other side), its AI
+path dropped so it finds a new one. The line is placed 256 units under the
+lower of the world's terrain bottom and its own lowest kill plane, so the
+levels that do have a plane keep using it - in one of them (world3l3) the plane
+sits 568 units below its own terrain grid, which is why the terrain alone is not
+enough. Checked over all 57 worlds of the release:
+no start tile or nav point sits below the line, the tightest being 245 units of
+clearance (`bat7_l1`). `src/game/Port_FallGuard.c`.
 
 ## Layout
 

@@ -1,0 +1,51 @@
+/* EXPERIMENT, not for a commit: how far the engine's fixed structures take a Battle's
+ * car count.
+ *
+ * The retail game has 4 human ports and at most 4 AI cars (the Battle Options' Opponents
+ * row is 1-3, and State_ProgressionManager switches on `0x133 + 1 - humans` of the world's
+ * AI spawn tiles). Every store that holds a car is sized for that: the thing pool has 8
+ * cars, the player pool has 4 AICars, the per-port result code variables have 4.
+ *
+ * This header only sizes extra stores appended after the retail pools - the retail pools
+ * and their offsets are left alone, so the _Static_asserts that pin the GameCube layout
+ * still hold - so the ceiling can be measured with HWVX_START=...,opponents=N and a level
+ * file that appends AI starts (tools/level-samples, the `starts` section).
+ *
+ * Port-only file.
+ */
+#ifndef PORT_BATTLEAI_H
+#define PORT_BATTLEAI_H
+
+/* The retail counts. */
+#define PORT_AI_RETAIL 4
+
+/* Experiment: how many AI cars the extra stores hold. The pools are sized for this, so
+ * raising it and rebuilding shows what breaks next. The feature's cap is 16 cars in all:
+ * 1 human + 15 AI. */
+#define PORT_AI_MAX 16
+#define PORT_AI_EXTRA (PORT_AI_MAX - PORT_AI_RETAIL)
+
+/* Thing slots the extras need next to the retail pools: a car's wildcard rack (retail 16
+ * for 8 cars), its weapon tracers (retail 32) and its sound sequences (retail 128). */
+#define PORT_THING_EXTRA_CARS PORT_AI_EXTRA
+#define PORT_THING_EXTRA_RACKS (PORT_AI_EXTRA * 2)
+#define PORT_THING_EXTRA_TRACERS (PORT_AI_EXTRA * 4)
+
+/* Debris (type 6, retail 128): the chunks a damaged car throws off and the sparks a hit
+ * leaves behind. Four times the cars on one level empties it mid-battle - after that
+ * `no free slot of type 6 left` and nothing a car hits makes any mess. */
+#define PORT_THING_EXTRA_DEBRIS (PORT_AI_EXTRA * 8)
+
+/* The collision pairs already pushed apart in a frame (g_aCI): retail uses 8 of them, and
+ * the array in data_gen.c holds 16 (its 1280 bytes, twice the original size). With N cars
+ * the pairs a frame makes grow as N * (N - 1) / 2. */
+#define PORT_CI_MAX 16
+
+/* The weapon trails (Tracer.c's `tracers[]`, which each tracer thing indexes by its
+ * `index` field): retail has 32 and no way out when they are all busy - Tracer_FindFree
+ * returns 32, Tracer_Init then uses tracers[32] out of bounds, and the next Tracer_Move
+ * reads a float as a handle (`bad handle 0x4522AA0F`) and dies in Port_HandleToPtrSlow.
+ * Kept in step with the tracer things above. */
+#define PORT_TRACER_TRAILS (32 + PORT_THING_EXTRA_TRACERS)
+
+#endif

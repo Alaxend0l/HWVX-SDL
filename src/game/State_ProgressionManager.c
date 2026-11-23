@@ -664,6 +664,7 @@ s32 LoadWorldProcess(char *world, s8 loaded)
                         packID = FileStreaming_LoadDataPack(GETP(GETP(WORLD()->gameData)->itemPack), 2, car->item2ID, 0);
                         if ((dp = FileStreaming_InitializeDataPack(packID, 2, 1)) == NULL)
                         {
+                            Port_Log("progression: tile %d: no item2 pack 0x%02X: the loading stops there", (int)i, (unsigned)car->item2ID);   /* EXPERIMENT */
                             return 8;
                         }
                         SETP(car->item2, DataPack_GetScript(dp, car->item2ID));
@@ -736,6 +737,22 @@ s32 LoadWorldProcess(char *world, s8 loaded)
                         }
                     }
                 }
+                /* EXPERIMENT (Port_BattleAI.h): the title screen's demo loop
+                 * (TitleScreen_RunDemoLoop) writes 0x133 = 3, which is after the test
+                 * start's `opponents=`, so here is the last word: HWVX_OPPONENTS=N. */
+                {
+                    const char *e = getenv("HWVX_OPPONENTS");
+
+                    if (e != NULL && *e != 0) {
+                        GameSettings_SetCodeVariable(0x133, 0, (s32)atoi(e));
+                    }
+                    Port_Log("progression: opponents 0x133 %d, round mode 0x12D %d, %d human"
+                             " ports: %d AI cars to activate",
+                             (int)GameSettings_GetCodeVariable(0x133, 0),
+                             (int)GameSettings_GetCodeVariable(0x12D, 0), (int)cnt,
+                             (int)((cnt < GameSettings_GetCodeVariable(0x133, 0) + 1)
+                                   ? GameSettings_GetCodeVariable(0x133, 0) + 1 - cnt : 0));
+                }
                 max = GameSettings_GetCodeVariable(0x133, 0) + 1;
                 numAIToActivate = (cnt < max) ? max - cnt : 0;
             }
@@ -783,14 +800,34 @@ s32 LoadWorldProcess(char *world, s8 loaded)
                     {
                         if (--numAIToActivate < 0)
                         {
+                            Port_Log("progression: tile %u port %u: the AI budget is used up",
+                                     (unsigned)(iterationNum - 1), (unsigned)car->port);   /* EXPERIMENT */
                             return curLoadingState;
                         }
                     }
+                    Port_Log("progression: tile %u port %u: vehicle id %d of %u",   /* EXPERIMENT */
+                             (unsigned)(iterationNum - 1), (unsigned)car->port, (int)id, (unsigned)car->maxVehicle);
                     dp = FileStreaming_InitializeDataPack(FileStreaming_LoadDataPack(name, 0, id, 0), 0, 1);
                     car->vehicle = id;
                     if (dp == NULL)
                     {
-                        return 8;
+                        /* EXPERIMENT (Port_BattleAI.h): `maxVehicle` is the tile's, not the
+                         * world's: the vehicle pack list here ends below it (bat1_l1: ids
+                         * 0-31), so a pick of 32 has no pack, retail returns 8 from the
+                         * loading state and the loading screen waits for ever. More AI cars
+                         * only makes the pick likelier to land past the list's end. Take the
+                         * player's own car instead of hanging. */
+                        Port_Log("progression: tile %u: no vehicle pack for id %d (the list ends lower):"
+                                 " taking id %d", (unsigned)(iterationNum - 1), (int)id, (int)cnt);
+                        id = cnt;
+                        dp = FileStreaming_InitializeDataPack(FileStreaming_LoadDataPack(name, 0, id, 0), 0, 1);
+                        car->vehicle = id;
+                        if (dp == NULL)
+                        {
+                            Port_Log("progression: tile %u: no vehicle pack for id %d either: the loading stops there",
+                                     (unsigned)(iterationNum - 1), (int)id);
+                            return 8;
+                        }
                     }
                     SETP(car->info, DataPack_GetScript(dp, id));
                 }

@@ -36,6 +36,15 @@ typedef struct PortState {
                               * GameCube did (graphics.cfg splitlod; Port_SplitScreenCoarseLOD) */
     int mouseSteer;          /* 1: the PC release's mouse steering in races (graphics.cfg
                               * mousesteer=on; Port_MouseSteerOn, pad.c) */
+    int jamFix;              /* 1: the physics jam fix (graphics.cfg jamfix=on, the launcher's
+                              * Settings; HWVX_JAMFIX overrides; Port_JamFixOn): a car wedged in
+                              * things stops inventing speed and being launched off the level
+                              * (game/CarA.c, game/ThingManager.c). 0: the release's physics. */
+    int fallFix;             /* 1: the out-of-world guard (graphics.cfg fallfix=on, the launcher's
+                              * Settings; HWVX_FALLFIX overrides; Port_FallFixOn): a car that has
+                              * left the world goes back to its start tile, which worlds without a
+                              * kill plane (Underworld, five Battle arenas) otherwise never do.
+                              * 0: the release, which only recovers a car where its data says to. */
     int drawDist;            /* PORT_DRAWDIST_*: graphics.cfg drawdist (Port_DrawDistSetting) */
     int resScale;            /* g_portResScales index: graphics.cfg resscale (Port_ResScale) */
     int resNearest;          /* 1: graphics.cfg resfilter=nearest (Port_ResScaleNearest) */

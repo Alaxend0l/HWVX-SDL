@@ -665,5 +665,8 @@ void CarA_PortMode2Reverse(Player *player);
 u8 CarA_PortDriveMode(u8 dataMode);
 /* The player's choice: GeneralGameSettings audio.handling (0 or 2). */
 u8 GameSettings_PortHandling(void);
+/* The jam fix's corner guard (CarA.c, Port_JamFixOn): the swept corner velocities it has
+ * taken back to the car's own speed and spin, since the game started. */
+u32 CarA_JamClampedCorners(void);
 
 #endif /* CARA_H */

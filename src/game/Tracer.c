@@ -1,5 +1,6 @@
 #include "common.h"
 #include "ThingManager.h"
+#include "Port_BattleAI.h"     /* EXPERIMENT: the trails follow the car count */
 
 /* A tracer's description in the data pack. */
 typedef struct TracerDef {
@@ -53,12 +54,14 @@ typedef struct Tracer {
     PTR32(TracerPoint) newest;  /* port: the point it took last */
 } Tracer;
 
-Tracer tracers[32];
+/* EXPERIMENT (Port_BattleAI.h): 32 trails, indexed by the tracer thing's `index`, is what
+ * 4 cars firing at each other needs; 16 cars runs past it. */
+Tracer tracers[PORT_TRACER_TRAILS];
 
 static inline u32 Tracer_FindFree(void) {
     u32 i;
 
-    for (i = 0; i < 32; i++) {
+    for (i = 0; i < PORT_TRACER_TRAILS; i++) {
         if (tracers[i].active == 0) {
             break;
         }
@@ -74,6 +77,20 @@ s32 Tracer_Init(TracerThing *thing, TracerParams *data) {
     SETP(thing->def, GETP(data->def));
     thing->base.pos = data->pos;
     thing->index = Tracer_FindFree();
+    if (thing->index >= PORT_TRACER_TRAILS) {
+        /* EXPERIMENT (Port_BattleAI.h): every trail is busy. Retail went on to use
+         * tracers[32] here, past the end of the array: the next Tracer_Move took a float
+         * for a handle and Port_HandleToPtrSlow called Port_Fatal on it. Let this thing
+         * go instead: the weapon fires, it simply leaves no ribbon. */
+        static u8 s_full;
+
+        if (!s_full) {
+            s_full = 1;
+            Port_Log("tracers: all %d trails busy: this weapon gets no trail", (int)PORT_TRACER_TRAILS);
+        }
+        thing->base.flags |= THING_FLAG_RELEASED;
+        return 1;
+    }
     Tracer_ClearTracer(thing->index);
     tr = &tracers[thing->index];
     tr->active = 1;
@@ -119,6 +136,9 @@ s32 Tracer_Move(TracerThing *thing) {
     TracerPoint *pt;
     s8 tick;
 
+    if (thing->index >= PORT_TRACER_TRAILS) {   /* EXPERIMENT: the thing that got no trail */
+        return 1;
+    }
     tr->tickTime += g_fDeltaTimeSec;
     tick = tr->tickTime >= TRACER_TICK || GETP(tr->newest) == NULL;
     if (tick) {
@@ -224,7 +244,9 @@ s32 Tracer_Move(TracerThing *thing) {
 }
 
 void Tracer_Release(TracerThing *thing) {
-    tracers[thing->index].active = 0;
+    if (thing->index < PORT_TRACER_TRAILS) {   /* EXPERIMENT: the thing that got no trail */
+        tracers[thing->index].active = 0;
+    }
     SETP(thing->def, NULL);
     Thing_Release(thing);
 }
@@ -263,6 +285,9 @@ void Tracer_Render(TracerThing *thing) {
     TracerDef *def = GETP(thing->def);
 
     idx = thing->index;
+    if (idx >= PORT_TRACER_TRAILS) {   /* EXPERIMENT: the thing that got no trail */
+        return;
+    }
     if (tracers[idx].active != 0 && tracers[idx].numPoints > 1) {
         p = GETP(tracers[idx].head);
         n = 0;
