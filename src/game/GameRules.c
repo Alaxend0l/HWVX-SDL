@@ -142,8 +142,7 @@ void GameRules_HeartBeat(void) {
             roundOver = 1;
         } else if (g_pTimer != NULL && GETP(*g_pTimer)->time == 0.0f) {
             roundOver = 1;
-        } else {
-            switch (GameSettings_GetCodeVariable(0x12D, 0)) {
+        } else {            switch (GameSettings_GetCodeVariable(0x12D, 0)) {
             case 1:
                 numRounds = GameSettings_GetCodeVariable(0x130, 0);
                 numPlayers = PlayerManager_PlayerCount();
@@ -174,6 +173,9 @@ void GameRules_HeartBeat(void) {
         if (!roundOver || Port_OnlineRoundOver(forced, winner)) {
             return;             /* port: online, only the host decides (Port_Online.c) */
         }
+        Port_Log("rules: the round is over: %d players, winner port %d, forced %d: scoring it and"
+                 " the world's scripts decide when to leave",
+                 (int)PlayerManager_PlayerCount(), (int)winner, (int)forced);   /* EXPERIMENT */
         useWins = GameSettings_GetCodeVariable(0x132, 0) != 0;
         numRounds = GameSettings_GetCodeVariable(0x131, 0);
         roundOver = 0;

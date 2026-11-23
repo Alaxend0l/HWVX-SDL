@@ -422,6 +422,7 @@ static int StartTitle(void *script) {
     char mode[16], world[64] = "0", modeName[16] = "joyride";
     const char *args, *name;
     s32 car = 0, item = 0, players = 1, w, p, gadgets = -1, opponents = -1;
+    s32 roundTime = -1, killsToWin = -1;   /* EXPERIMENT: to end a round on purpose */
     Found f;
     size_t len, m;
 
@@ -449,6 +450,10 @@ static int StartTitle(void *script) {
             gadgets = SDL_clamp(SDL_atoi(val), 0, 2);
         } else if (SDL_strcmp(key, "opponents") == 0) {
             opponents = SDL_clamp(SDL_atoi(val), 0, 63);
+        } else if (SDL_strcmp(key, "time") == 0) {   /* EXPERIMENT: the round's clock, 0 = none */
+            roundTime = SDL_clamp(SDL_atoi(val), 0, 3600);
+        } else if (SDL_strcmp(key, "kills") == 0) {  /* EXPERIMENT: kills to win the round */
+            killsToWin = SDL_clamp(SDL_atoi(val), 0, 99);
         } else if (SDL_strcmp(key, "item") == 0) {
             item = ContentArg(PORT_CONTENT_ITEM, val);
         } else if (SDL_strcmp(key, "mode") == 0) {
@@ -502,6 +507,15 @@ static int StartTitle(void *script) {
     }
     if (gadgets >= 0) {
         GameSettings_SetCodeVariable(0x134, 0, gadgets);   /* port: HWVX_START=...,gadgets=N */
+    }
+    if (roundTime >= 0) {
+        GameSettings_SetCodeVariable(0x12E, 0, roundTime);   /* EXPERIMENT: ...,time=N the round's
+                                                              * clock; the progression's own options
+                                                              * leave it 0, which means no clock at
+                                                              * all (GameRules.c: g_pTimer = NULL) */
+    }
+    if (killsToWin >= 0) {
+        GameSettings_SetCodeVariable(0x12F, 0, killsToWin);   /* EXPERIMENT: ...,kills=N */
     }
     StateProgressionManager_SetProgressionID(p, w);
     GameSettings_SetCodeVariable(0xCB, 1, car);

@@ -36,6 +36,12 @@
  * `no free slot of type 6 left` and nothing a car hits makes any mess. */
 #define PORT_THING_EXTRA_DEBRIS (PORT_AI_EXTRA * 8)
 
+/* The vehicle packs resident at once: `g_MaxStreamingDataPacks[0]` (data_gen.c) is 8, which is
+ * the 7 cars a retail round has plus one spare. A tile whose car is the 9th vehicle gets no
+ * pack - FileStreaming_InitializeDataPack answers NULL past the slots - and retail then
+ * returns 8 from the loading state, so the loading screen waits for ever. */
+#define PORT_VEHICLE_PACKS (PORT_AI_MAX + 8)
+
 /* The collision pairs already pushed apart in a frame (g_aCI): retail uses 8 of them, and
  * the array in data_gen.c holds 16 (its 1280 bytes, twice the original size). With N cars
  * the pairs a frame makes grow as N * (N - 1) / 2. */

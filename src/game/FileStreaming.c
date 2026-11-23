@@ -7,6 +7,7 @@
 #include "Port_Mods.h"
 #include "Port_Content.h"
 #include "Port_Swap.h"
+#include "Port_BattleAI.h"     /* EXPERIMENT: the vehicle packs a round's cars need */
 #include "Gfx.h"
 #include "World.h"
 #include "ThingManager.h"
@@ -57,6 +58,13 @@ void FileStreaming_Initialize(void)
      * mode's screens (Port_Level.c ModeLoad): two world packs */
     if (g_MaxStreamingDataPacks[4] < 2) {
         g_MaxStreamingDataPacks[4] = 2;
+    }
+    /* EXPERIMENT (Port_BattleAI.h): every car keeps its own vehicle pack resident, so the slots
+     * have to hold the round's cars: the retail 8 is the retail 4 players + 3 AI + one, and a
+     * 9th car's pack has no slot (FileStreaming_InitializeDataPack answers NULL), which is what
+     * left a Battle at 16 cars with 8 of its AI cars on the fallback car. */
+    if (g_MaxStreamingDataPacks[0] < PORT_VEHICLE_PACKS) {
+        g_MaxStreamingDataPacks[0] = PORT_VEHICLE_PACKS;
     }
     for (i = 0; i < 11; i++) {
         if (i != 7 && g_MaxStreamingDataPacks[i] != 0) {

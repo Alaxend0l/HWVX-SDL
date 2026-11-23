@@ -811,22 +811,33 @@ s32 LoadWorldProcess(char *world, s8 loaded)
                     car->vehicle = id;
                     if (dp == NULL)
                     {
-                        /* EXPERIMENT (Port_BattleAI.h): `maxVehicle` is the tile's, not the
-                         * world's: the vehicle pack list here ends below it (bat1_l1: ids
-                         * 0-31), so a pick of 32 has no pack, retail returns 8 from the
-                         * loading state and the loading screen waits for ever. More AI cars
-                         * only makes the pick likelier to land past the list's end. Take the
-                         * player's own car instead of hanging. */
-                        Port_Log("progression: tile %u: no vehicle pack for id %d (the list ends lower):"
-                                 " taking id %d", (unsigned)(iterationNum - 1), (int)id, (int)cnt);
-                        id = cnt;
-                        dp = FileStreaming_InitializeDataPack(FileStreaming_LoadDataPack(name, 0, id, 0), 0, 1);
+                        /* EXPERIMENT (Port_BattleAI.h): the pick has no pack. Two ways that
+                         * happens: `maxVehicle` is the tile's own count, which can run past the
+                         * ids the world's vehicle pack list has; and the pack slots
+                         * (g_MaxStreamingDataPacks[0], 8) run out before the cars do, so the 9th
+                         * car of a round has no slot for its vehicle. Retail returns 8 from the
+                         * loading state there, and the loading screen waits for ever. Try the
+                         * tile's other ids rather than one fixed car: the first version of this
+                         * took the player's own vehicle for every tile that missed, so a 16-car
+                         * Battle had 8 of its 15 AI cars on the player's car. */
+                        static u32 s_missed;
+                        s32 num = (s32)car->maxVehicle + 1;
+                        s32 tries;
+
+                        for (tries = 1; tries <= num && dp == NULL; tries++) {
+                            id = (cnt + tries * 3 + (s32)iterationNum) % (num > 0 ? num : 1);
+                            dp = FileStreaming_InitializeDataPack(FileStreaming_LoadDataPack(name, 0, id, 0), 0, 1);
+                        }
                         car->vehicle = id;
                         if (dp == NULL)
                         {
-                            Port_Log("progression: tile %u: no vehicle pack for id %d either: the loading stops there",
-                                     (unsigned)(iterationNum - 1), (int)id);
+                            Port_Log("progression: tile %u: no vehicle pack for any id: the loading stops there",
+                                     (unsigned)(iterationNum - 1));
                             return 8;
+                        }
+                        if (s_missed++ == 0) {
+                            Port_Log("progression: a tile's vehicle id has no pack: taking the world's other"
+                                     " vehicles (id %d, tile's maxVehicle %u)", (int)id, (unsigned)car->maxVehicle);
                         }
                     }
                     SETP(car->info, DataPack_GetScript(dp, id));
