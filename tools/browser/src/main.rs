@@ -234,7 +234,7 @@ fn headless(a: &Args) -> i32 {
         return 2;
     };
     let game = a.game.clone().unwrap_or_else(default_game);
-    let game = std::fs::canonicalize(&game).unwrap_or(game);
+    let game = hwvx_browser::resources::canonical(&game);
     let o = Options {
         tools: a.tools.clone().or_else(|| testdrive::default_tools(&game)).unwrap_or_else(|| "tools".into()),
         game,
@@ -244,7 +244,7 @@ fn headless(a: &Args) -> i32 {
         }),
         build_pack: false,
         project: PathBuf::from(level),
-        scratch: a.pref.clone().unwrap_or_else(hwvx_browser::resources::default_pref).join("testdrive"),
+        scratch: testdrive::own_scratch(&a.pref.clone().unwrap_or_else(hwvx_browser::resources::default_pref).join("testdrive")),
         car: a.car,
         skip_intro: a.quick_start,
         start_at: None,
@@ -354,6 +354,8 @@ const RESIZE_SETTLE: Duration = Duration::from_millis(150);
 #[derive(Default)]
 struct Feed {
     reader: Option<FrameReader>,
+    /// bumped when the reader is replaced, so a copy taken from the old one is dropped
+    reader_gen: u64,
     frame: Option<Frame>,
     stop: bool,
 }
@@ -386,15 +388,24 @@ impl Preview {
         // polls the shared memory: a new frame is copied out here, off the UI thread
         std::thread::spawn(move || {
             loop {
-                {
-                    let mut g = f.lock().unwrap();
+                // the copy (up to 33 MB at 4K) is made with the lock let go, so the UI thread
+                // never waits on it
+                let (reader, at) = {
+                    let mut g = f.lock().unwrap_or_else(|e| e.into_inner());
                     if g.stop {
                         break;
                     }
-                    let got = g.reader.as_mut().and_then(|r| r.take());
-                    if let Some(fr) = got {
-                        g.frame = Some(fr);
-                        c.request_repaint();
+                    (g.reader.take(), g.reader_gen)
+                };
+                if let Some(mut r) = reader {
+                    let got = r.take();
+                    let mut g = f.lock().unwrap_or_else(|e| e.into_inner());
+                    if g.reader_gen == at {
+                        g.reader = Some(r);
+                        if let Some(fr) = got {
+                            g.frame = Some(fr);
+                            c.request_repaint();
+                        }
                     }
                 }
                 std::thread::sleep(Duration::from_millis(2));
@@ -423,8 +434,9 @@ impl Preview {
 
     /// A new connection: the old shared memory is gone with the old game.
     fn reset(&mut self) {
-        let mut g = self.feed.lock().unwrap();
+        let mut g = self.feed.lock().unwrap_or_else(|e| e.into_inner());
         g.reader = None;
+        g.reader_gen += 1;
         g.frame = None;
         self.name.clear();
         self.asked = [0, 0];
@@ -434,7 +446,7 @@ impl Preview {
 
 impl Drop for Preview {
     fn drop(&mut self) {
-        self.feed.lock().unwrap().stop = true;
+        self.feed.lock().unwrap_or_else(|e| e.into_inner()).stop = true;
     }
 }
 
@@ -467,11 +479,16 @@ struct Outline {
     children: HashMap<String, Vec<usize>>, // parent id ("" for roots) -> nodes
     shown: Vec<bool>,                      // with raw nodes hidden: those still drawn
     found: Option<(String, bool, Vec<usize>)>, // Find's last filter, raw shown, and its matches
+    /// the tree as drawn, one row each (outline_rows): made again when a node opens or closes
+    rows: Option<Vec<OutRow>>,
 }
 
 struct Browser {
     args: Args,
     ctx: egui::Context,
+    /// a blocking call (a system file dialog: osascript, PowerShell, zenity) running on a thread
+    /// of its own, and what to do with its answer (ask_then)
+    asking: Option<Box<dyn FnMut(&mut Browser) -> bool>>,
     viewer: Option<Viewer>,
     /// The worker thread starting or connecting to the viewer.
     connecting: Option<Receiver<Result<Viewer, String>>>,
@@ -535,6 +552,7 @@ impl Browser {
             connecting: None,
             connect_error: None,
             pending: HashMap::new(),
+            asking: None,
             hello: Value::Null,
             status: String::new(),
             status_error: false,
@@ -623,7 +641,7 @@ impl Browser {
                 Viewer::connect(port, &token)
             } else {
                 let game = args.game.clone().unwrap_or_else(default_game);
-                let game = std::fs::canonicalize(&game).unwrap_or(game);
+                let game = hwvx_browser::resources::canonical(&game);
                 // the editor's own, never the player's saves and settings
                 let pref = args.pref.clone().unwrap_or_else(hwvx_browser::resources::default_pref);
                 let log_file = Some(pref.join("viewer.log"));
@@ -676,6 +694,40 @@ impl Browser {
     }
 
     /// Sends a request; true if it went (a flag waiting for its reply is set only then).
+    /// Runs `f` (a system file dialog, or another call that blocks) on a thread of its own and
+    /// hands its answer to `then` in the frame it arrives: waiting on one in the UI thread froze
+    /// the window ("Not Responding" on Windows). One at a time: an ask while one is open is
+    /// dropped, as a second click on a button whose dialog is already up.
+    pub(crate) fn ask_then<T: Send + 'static>(&mut self, f: impl FnOnce() -> T + Send + 'static, then: impl FnOnce(&mut Browser, T) + 'static) {
+        if self.asking.is_some() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+        });
+        let mut then = Some(then);
+        self.asking = Some(Box::new(move |b: &mut Browser| match rx.try_recv() {
+            Err(TryRecvError::Empty) => false,
+            Err(TryRecvError::Disconnected) => true,
+            Ok(v) => {
+                if let Some(t) = then.take() {
+                    t(b, v);
+                }
+                true
+            }
+        }));
+    }
+
+    fn poll_asking(&mut self) {
+        if let Some(mut p) = self.asking.take() {
+            if !p(self) {
+                self.asking = Some(p);
+                self.ctx.request_repaint_after(Duration::from_millis(100));
+            }
+        }
+    }
+
     fn request(&mut self, cmd: &str, args: Value, why: Pending) -> bool {
         let Some(v) = self.viewer.as_mut() else { return false };
         match v.send(cmd, args) {
@@ -764,8 +816,21 @@ impl Browser {
         let now = Instant::now();
         let late: Vec<u64> = self.pending.iter().filter(|(_, (_, t))| now.duration_since(*t) > REPLY_TIMEOUT).map(|(s, _)| *s).collect();
         if !late.is_empty() {
-            self.drop_pending(late);
-            self.fail(format!("the viewer did not answer in {} s", REPLY_TIMEOUT.as_secs()));
+            // a world or pack still loading is kept (its reply, however late, still applies), and
+            // what was sent after it (answered in order, after it); the rest are dropped
+            let loading = self.pending.iter().filter(|(_, (p, _))| matches!(p, Pending::World | Pending::Load)).map(|(s, _)| *s).min();
+            let (slow, gone): (Vec<u64>, Vec<u64>) = late.into_iter().partition(|s| loading.is_some_and(|l| *s >= l));
+            for s in &slow {
+                if let Some(p) = self.pending.get_mut(s) {
+                    p.1 = now; // (said again in another REPLY_TIMEOUT)
+                }
+            }
+            if gone.is_empty() {
+                self.note(format!("still loading (over {} s so far)…", REPLY_TIMEOUT.as_secs()));
+            } else {
+                self.drop_pending(gone);
+                self.fail(format!("the viewer did not answer in {} s", REPLY_TIMEOUT.as_secs()));
+            }
         }
         for (seq, r) in replies {
             let why = self.pending.remove(&seq).map(|(p, _)| p).unwrap_or(Pending::Quiet);
@@ -832,10 +897,14 @@ impl Browser {
                 Pending::Set { node, field } => {
                     self.note(format!("{node} {field} = {}", r["value"]));
                     self.edits.remove(&field);
-                    if let Some(d) = &mut self.detail {
-                        if d["id"].as_str() == Some(node.as_str()) {
-                            store_value(d, &field, r["value"].clone());
-                        }
+                    let stale = match &mut self.detail {
+                        Some(d) if d["id"].as_str() == Some(node.as_str()) => !store_value(d, &field, r["value"].clone()),
+                        _ => false,
+                    };
+                    if stale {
+                        // a field the list doesn't have that way: the node asked for again
+                        let pack = self.outline.as_ref().map(|o| o.pack.clone()).unwrap_or_default();
+                        self.request("get", json!({"pack": pack, "node": node}), Pending::Get(node.clone()));
                     }
                 }
                 Pending::Camera => {
@@ -862,7 +931,10 @@ impl Browser {
                         // a new shared memory (the first, or a bigger one)
                         match FrameReader::open(&name, r["key"].as_str().unwrap_or(""), r["size"].as_u64().unwrap_or(0) as usize) {
                             Ok(reader) => {
-                                self.preview.feed.lock().unwrap().reader = Some(reader);
+                                let mut g = self.preview.feed.lock().unwrap_or_else(|e| e.into_inner());
+                                g.reader = Some(reader);
+                                g.reader_gen += 1;
+                                drop(g);
                                 self.preview.name = name;
                             }
                             Err(e) => self.fail(format!("frames: {e}")),
@@ -1108,6 +1180,9 @@ impl Browser {
             st.set_open(true);
             st.store(ctx);
         }
+        if let Some(o) = self.outline.as_mut() {
+            o.rows = None;
+        }
     }
 
     // ---- panels --------------------------------------------------------------------------------
@@ -1210,6 +1285,7 @@ impl Browser {
         });
         if ui.checkbox(&mut self.show_raw, "raw nodes (no schema)").changed() {
             o.shown = shown_nodes(&o.nodes, &o.children, self.show_raw);
+            o.rows = None;
         }
         ui.separator();
         let mut clicked: Option<(String, bool)> = None;
@@ -1233,25 +1309,57 @@ impl Browser {
             });
         } else {
             egui::ScrollArea::vertical().id_salt("outline").auto_shrink([false, false]).show(ui, |ui| {
-                let roots = o.children.get("").cloned().unwrap_or_default();
-                for (group, kinds) in [
-                    ("Objects", &["typed", "raw"][..]),
-                    ("Geometry", &["geometry"][..]),
-                    ("Shaders", &["shader"][..]),
-                    ("Triggers", &["trigger"][..]),
-                ] {
-                    let items: Vec<usize> = roots.iter().copied().filter(|&i| o.shown[i] && kinds.contains(&o.nodes[i].kind.as_str())).collect();
-                    if items.is_empty() {
-                        continue;
-                    }
-                    egui::CollapsingHeader::new(format!("{group} ({})", items.len()))
-                        .id_salt(("group", group))
-                        .default_open(group == "Objects")
-                        .show(ui, |ui| {
-                            for i in items {
-                                tree_node(ui, o, i, selected.as_deref(), &mut clicked);
+                // only the rows in sight are laid out (a pack has thousands of nodes); the others
+                // are space of one row's height each, as show_rows does
+                if o.rows.is_none() {
+                    o.rows = Some(outline_rows(ui.ctx(), o));
+                }
+                let rows = o.rows.as_ref().unwrap();
+                let row_h = ui.spacing().interact_size.y;
+                let step = row_h + ui.spacing().item_spacing.y;
+                let (top, clip) = (ui.cursor().top(), ui.clip_rect());
+                let first = (((clip.top() - top) / step).floor().max(0.0) as usize).min(rows.len());
+                let last = ((((clip.bottom() - top) / step).ceil().max(0.0) as usize) + 1).clamp(first, rows.len());
+                ui.add_space(first as f32 * step);
+                let mut toggle: Option<(egui::Id, bool)> = None;
+                for r in &rows[first..last] {
+                    ui.horizontal(|ui| {
+                        ui.set_min_height(row_h);
+                        match *r {
+                            OutRow::Group(g, count, open) => {
+                                let arrow = if open { "▼" } else { "▶" };
+                                if ui.add(egui::Button::new(egui::RichText::new(format!("{arrow} {} ({count})", OUTLINE_GROUPS[g].0)).strong()).frame(false)).clicked() {
+                                    toggle = Some((egui::Id::unique(("group", OUTLINE_GROUPS[g].0)), !open));
+                                }
                             }
-                        });
+                            OutRow::Node { i, depth, kids, open } => {
+                                let n = &o.nodes[i];
+                                ui.add_space(depth as f32 * 14.0);
+                                if kids {
+                                    if ui.add(egui::Button::new(if open { "▼" } else { "▶" }).frame(false).small()).clicked() {
+                                        toggle = Some((egui::Id::unique(("node", n.id.as_str())), !open));
+                                    }
+                                } else {
+                                    ui.add_space(18.0);
+                                }
+                                let r = ui.selectable_label(selected.as_deref() == Some(n.id.as_str()), node_label(n, false));
+                                // (made only while hovered)
+                                let r = r.on_hover_ui(|ui| {
+                                    ui.label(format!("{}\n{}", n.id, n.offset.map(|o| format!("0x{o:X}, {} bytes", n.size.unwrap_or(0))).unwrap_or_default()));
+                                });
+                                if r.clicked() || r.double_clicked() {
+                                    clicked = Some((n.id.clone(), r.double_clicked()));
+                                }
+                            }
+                        }
+                    });
+                }
+                ui.add_space((rows.len() - last) as f32 * step);
+                if let Some((id, open)) = toggle {
+                    let mut st = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
+                    st.set_open(open);
+                    st.store(ui.ctx());
+                    o.rows = None;
                 }
                 // textures (and the share packs' it uses), sounds, the song and its bank
                 self.media_outline(ui, &mut media_click);
@@ -1270,11 +1378,20 @@ impl Browser {
         if self.media_properties(ui) {
             return;
         }
-        let Some(d) = self.detail.clone() else {
+        // taken, not copied, while it's drawn (a node's fields can be large); back unless what's
+        // drawn chose another node or media item
+        let Some(d) = self.detail.take() else {
             ui.heading("Properties");
             ui.label(if self.selected.is_some() { "…" } else { "Select a node in the outline." });
             return;
         };
+        self.node_properties(ui, &d);
+        if self.detail.is_none() && self.selected.as_deref() == d["id"].as_str() {
+            self.detail = Some(d);
+        }
+    }
+
+    fn node_properties(&mut self, ui: &mut egui::Ui, d: &Value) {
         let id = d["id"].as_str().unwrap_or("").to_string();
         ui.horizontal(|ui| {
             ui.heading(&id);
@@ -1295,14 +1412,17 @@ impl Browser {
                 egui::Grid::new("fields").num_columns(3).striped(true).spacing([12.0, 4.0]).show(ui, |ui| {
                     for f in fields {
                         let name = f["name"].as_str().unwrap_or("");
-                        let mut tip = format!("{}  @0x{:X}", f["ctype"].as_str().unwrap_or(""), f["offset"].as_u64().unwrap_or(0));
-                        if let Some(c) = f["confidence"].as_str() {
-                            tip += &format!("  ({c})");
-                        }
-                        if let Some(desc) = f["description"].as_str() {
-                            tip = format!("{desc}\n{tip}");
-                        }
-                        ui.label(name).on_hover_text(tip);
+                        // the tip made only while hovered
+                        ui.label(name).on_hover_ui(|ui| {
+                            let mut tip = format!("{}  @0x{:X}", f["ctype"].as_str().unwrap_or(""), f["offset"].as_u64().unwrap_or(0));
+                            if let Some(c) = f["confidence"].as_str() {
+                                tip += &format!("  ({c})");
+                            }
+                            if let Some(desc) = f["description"].as_str() {
+                                tip = format!("{desc}\n{tip}");
+                            }
+                            ui.label(tip);
+                        });
                         ui.vertical(|ui| self.value_editor(ui, name, &f["value"], f.get("link").is_some(), &mut nav));
                         let mut right = f["ctype"].as_str().unwrap_or("").to_string();
                         if let Some(u) = f["units"].as_str() {
@@ -1504,9 +1624,9 @@ impl Browser {
         p.events.extend(fly_events);
 
         // a new frame from the feed: into the texture
-        let fresh = p.feed.lock().unwrap().frame.take();
+        let fresh = p.feed.lock().unwrap_or_else(|e| e.into_inner()).frame.take();
         if let Some(f) = fresh {
-            let img = egui::ColorImage::from_rgba_premultiplied([f.width as usize, f.height as usize], &f.rgba);
+            let img = egui::ColorImage::new([f.width as usize, f.height as usize], f.pixels);
             match &mut p.texture {
                 Some(t) => t.set(img, egui::TextureOptions::LINEAR),
                 None => p.texture = Some(ctx.load_texture("preview", img, egui::TextureOptions::LINEAR)),
@@ -1825,6 +1945,7 @@ impl eframe::App for Browser {
         self.check_connecting();
         self.handle_replies();
         self.script(&ctx);
+        self.poll_asking();
         self.level_tick(&ctx);
         self.edit_tick(&ctx);
         self.audio_tick();
@@ -1896,31 +2017,51 @@ fn node_label(n: &Node, full: bool) -> egui::RichText {
     if n.kind == "raw" { r.weak() } else { r }
 }
 
-fn tree_node(ui: &mut egui::Ui, o: &Outline, i: usize, selected: Option<&str>, clicked: &mut Option<(String, bool)>) {
-    let n = &o.nodes[i];
-    let kids: Vec<usize> = o.children.get(&n.id).map(|k| k.iter().copied().filter(|&k| o.shown[k]).collect()).unwrap_or_default();
-    let is_sel = selected == Some(n.id.as_str());
-    let mut label = |ui: &mut egui::Ui| {
-        let r = ui.selectable_label(is_sel, node_label(n, false));
-        let r = r.on_hover_text(format!("{}\n{}", n.id, n.offset.map(|o| format!("0x{o:X}, {} bytes", n.size.unwrap_or(0))).unwrap_or_default()));
-        if r.clicked() || r.double_clicked() {
-            *clicked = Some((n.id.clone(), r.double_clicked()));
-        }
-    };
-    if kids.is_empty() {
-        ui.horizontal(|ui| {
-            ui.add_space(18.0);
-            label(ui);
-        });
-        return;
-    }
-    egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), egui::Id::unique(("node", n.id.as_str())), false)
-        .show_header(ui, |ui| label(ui))
-        .body(|ui| {
+/// The outline's groups of root nodes, by kind.
+const OUTLINE_GROUPS: [(&str, &[&str]); 4] = [("Objects", &["typed", "raw"]), ("Geometry", &["geometry"]), ("Shaders", &["shader"]), ("Triggers", &["trigger"])];
+
+/// A row of the outline as drawn.
+#[derive(Clone, Copy)]
+enum OutRow {
+    /// OUTLINE_GROUPS[g], its count of nodes, open
+    Group(usize, usize, bool),
+    Node { i: usize, depth: u16, kids: bool, open: bool },
+}
+
+/// The outline's rows: each group, and the nodes under the open ones (open as egui keeps it,
+/// which reveal sets too).
+fn outline_rows(ctx: &egui::Context, o: &Outline) -> Vec<OutRow> {
+    let is_open = |id: egui::Id, default: bool| egui::collapsing_header::CollapsingState::load_with_default_open(ctx, id, default).is_open();
+    let shown_kids = |i: usize| o.children.get(&o.nodes[i].id).map(|k| k.iter().copied().filter(|&k| o.shown[k]).collect::<Vec<_>>()).unwrap_or_default();
+    fn add(o: &Outline, i: usize, depth: u16, rows: &mut Vec<OutRow>, on: &mut Vec<usize>, is_open: &dyn Fn(egui::Id, bool) -> bool, kids_of: &dyn Fn(usize) -> Vec<usize>) {
+        let kids = kids_of(i);
+        let open = !kids.is_empty() && is_open(egui::Id::unique(("node", o.nodes[i].id.as_str())), false);
+        rows.push(OutRow::Node { i, depth, kids: !kids.is_empty(), open });
+        // (a cycle of links, or a deep one: no further)
+        if open && depth < 200 && !on.contains(&i) {
+            on.push(i);
             for k in kids {
-                tree_node(ui, o, k, selected, clicked);
+                add(o, k, depth + 1, rows, on, is_open, kids_of);
             }
-        });
+            on.pop();
+        }
+    }
+    let roots: &[usize] = o.children.get("").map(Vec::as_slice).unwrap_or(&[]);
+    let mut rows = Vec::new();
+    for (g, (group, kinds)) in OUTLINE_GROUPS.iter().enumerate() {
+        let items: Vec<usize> = roots.iter().copied().filter(|&i| o.shown[i] && kinds.contains(&o.nodes[i].kind.as_str())).collect();
+        if items.is_empty() {
+            continue;
+        }
+        let open = is_open(egui::Id::unique(("group", *group)), *group == "Objects");
+        rows.push(OutRow::Group(g, items.len(), open));
+        if open {
+            for i in items {
+                add(o, i, 0, &mut rows, &mut Vec::new(), &is_open, &shown_kids);
+            }
+        }
+    }
+    rows
 }
 
 fn build_outline(pack: String, mut r: Value) -> Outline {
@@ -1944,7 +2085,7 @@ fn build_outline(pack: String, mut r: Value) -> Outline {
         children.entry(p).or_default().push(i);
     }
     let shown = shown_nodes(&nodes, &children, false);
-    Outline { pack, info: r, nodes, children, shown, found: None }
+    Outline { pack, info: r, nodes, children, shown, found: None, rows: None }
 }
 
 /// With raw nodes hidden, a raw node still shows when something typed is below it.
@@ -1965,20 +2106,25 @@ fn shown_nodes(nodes: &[Node], children: &HashMap<String, Vec<usize>>, raw: bool
     (0..nodes.len()).map(|i| visit(i, nodes, children, raw, &mut out)).collect()
 }
 
-/// A set's answer into the node's field list (path: field/index/member).
-fn store_value(d: &mut Value, path: &str, value: Value) {
+/// A set's answer into the node's field list (path: field/index/member). False when the path
+/// isn't there (an index past the end, a member of a number: IndexMut would panic).
+fn store_value(d: &mut Value, path: &str, value: Value) -> bool {
     let mut parts = path.split('/');
-    let Some(first) = parts.next() else { return };
-    let Some(fields) = d["fields"].as_array_mut() else { return };
-    let Some(f) = fields.iter_mut().find(|f| f["name"].as_str() == Some(first)) else { return };
-    let mut at = &mut f["value"];
+    let Some(first) = parts.next() else { return false };
+    let Some(fields) = d.get_mut("fields").and_then(Value::as_array_mut) else { return false };
+    let Some(f) = fields.iter_mut().find(|f| f["name"].as_str() == Some(first)) else { return false };
+    let Some(mut at) = f.get_mut("value") else { return false };
     for p in parts {
-        at = match p.parse::<usize>() {
-            Ok(i) if at.is_array() => &mut at[i],
-            _ => &mut at[p],
+        let next = match at {
+            Value::Array(a) => p.parse::<usize>().ok().and_then(|i| a.get_mut(i)),
+            Value::Object(m) => m.get_mut(p),
+            _ => None,
         };
+        let Some(n) = next else { return false };
+        at = n;
     }
     *at = value;
+    true
 }
 
 /// A decoded trigger (the `tac` of a trigger node): named fields in a grid, enums and
@@ -2061,4 +2207,21 @@ fn save_bmp(path: &std::path::Path, img: &egui::ColorImage) -> Result<(), String
         out.extend_from_slice(&[p.b(), p.g(), p.r(), 255]);
     }
     std::fs::write(path, out).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::store_value;
+    use serde_json::json;
+
+    #[test]
+    fn store_value_never_panics() {
+        let mut d = json!({"fields": [{"name": "pos", "value": [1, 2, 3]}, {"name": "n", "value": 4}, {"name": "s", "value": {"a": 1}}]});
+        assert!(store_value(&mut d, "pos/1", json!(9)));
+        assert_eq!(d["fields"][0]["value"], json!([1, 9, 3]));
+        assert!(store_value(&mut d, "s/a", json!(2)));
+        for bad in ["pos/7", "pos/x", "n/0", "n/a", "s/b", "nope", "s/a/0"] {
+            assert!(!store_value(&mut d, bad, json!(0)), "{bad}");
+        }
+    }
 }

@@ -14,6 +14,13 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
+/// What a file dialog's answer is for.
+pub(crate) enum Dialog {
+    NewDir,
+    OpenLevel,
+    SaveMod,
+}
+
 #[derive(Default)]
 pub struct LevelState {
     pub tab: bool,
@@ -53,13 +60,15 @@ impl Browser {
     }
 
     fn testdrive_scratch(&self) -> PathBuf {
-        self.args
+        let base = self.args
             .pref
             .clone()
             .unwrap_or_else(|| {
                 hwvx_browser::resources::default_pref()
             })
-            .join("testdrive")
+            .join("testdrive");
+        // this editor's own, beside another editor's (the base cache shared)
+        testdrive::own_scratch(&base)
     }
 
     /// Opens a level project; with unsaved edits in the open one, asks first (the Level tab).
@@ -205,6 +214,7 @@ impl Browser {
 
     /// Each frame: the compile's result, the game's progress, its end.
     pub(crate) fn level_tick(&mut self, ctx: &egui::Context) {
+        self.poll_new_level(ctx);
         // F5 (and --test-drive): the level's test drive, or on the Content tab the selected car or weapon's
         // (a retail car or weapon: content_test takes its number as the id)
         let content = self.content.tab.then(|| self.content.sel.clone().or_else(|| self.content.retail.sel.map(|(k, n)| (k, n.to_string())))).flatten();
@@ -319,11 +329,31 @@ impl Browser {
             return;
         }
         let id = self.level.summary["id"].as_str().unwrap_or("uid://level").trim_start_matches("uid://").to_string();
-        let Some(out) = Self::choose_save_file(&format!("{id}.xmod")) else { return };
+        let name = format!("{id}.xmod");
+        self.ask(Dialog::SaveMod, move || Self::pick_save_file(&name));
+    }
+
+    /// A file dialog off the UI thread (ask_then), for the Level tab's three. Err: no dialog
+    /// here (no zenity), said rather than nothing happening.
+    pub(crate) fn ask(&mut self, what: Dialog, f: impl FnOnce() -> Result<Option<String>, String> + Send + 'static) {
+        self.ask_then(f, move |b, d| {
+            let d = match d {
+                Ok(Some(d)) => d,
+                Ok(None) => return,
+                Err(e) => return b.note(e),
+            };
+            match what {
+                Dialog::NewDir => b.level.edit.new_dir = d,
+                Dialog::OpenLevel => b.open_level(&d),
+                Dialog::SaveMod => b.save_as_mod_to(PathBuf::from(d)),
+            }
+        });
+    }
+
+    fn save_as_mod_to(&mut self, out: PathBuf) {
         let mut o = self.testdrive_options();
         o.project = PathBuf::from(&self.level.project);
         let (tx, rx) = channel();
-        let out = PathBuf::from(out);
         std::thread::spawn(move || {
             let _ = tx.send(testdrive::share(&o, &out));
         });
@@ -336,6 +366,11 @@ impl Browser {
     /// anyone's): only [A-Za-z0-9_.-] of it is kept, and it reaches the dialog as an argument or
     /// an environment variable, never inside the script's text.
     pub(crate) fn choose_save_file(name: &str) -> Option<String> {
+        Self::pick_save_file(name).ok().flatten()
+    }
+
+    /// choose_save_file; Err: no dialog program here (Linux without zenity), to be said.
+    pub(crate) fn pick_save_file(name: &str) -> Result<Option<String>, String> {
         let name: String = name.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')).collect();
         let name = if name.trim_matches('.').is_empty() { "level.xmod".to_string() } else { name };
         let out = if cfg!(target_os = "macos") {
@@ -347,24 +382,30 @@ impl Browser {
                     &name,
                 ])
                 .output()
-                .ok()?
         } else if cfg!(windows) {
+            // UTF-8 out, or a path with é in it comes back garbled (the console's code page)
             xdlrs::command("powershell")
                 .env("HWVX_SAVE_NAME", &name)
-                .args(["-NoProfile", "-Command", "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.SaveFileDialog; $d.Filter = 'Mod package (*.xmod)|*.xmod'; $d.FileName = $env:HWVX_SAVE_NAME; if ($d.ShowDialog() -eq 'OK') { $d.FileName }"])
+                .args(["-NoProfile", "-Command", "[Console]::OutputEncoding = [Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.SaveFileDialog; $d.Filter = 'Mod package (*.xmod)|*.xmod'; $d.FileName = $env:HWVX_SAVE_NAME; if ($d.ShowDialog() -eq 'OK') { $d.FileName }"])
                 .output()
-                .ok()?
         } else {
-            std::process::Command::new("zenity").args(["--file-selection", "--save", "--confirm-overwrite", &format!("--filename={name}")]).output().ok()?
+            std::process::Command::new("zenity").args(["--file-selection", "--save", "--confirm-overwrite", &format!("--filename={name}")]).output()
+        };
+        let out = match out {
+            Ok(o) => o,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !cfg!(any(target_os = "macos", windows)) => {
+                return Err("no save dialog here (install zenity): the mod isn't saved".into());
+            }
+            Err(e) => return Err(format!("the save dialog didn't open: {e}")),
         };
         let mut s = String::from_utf8_lossy(&out.stdout).trim().to_string();
         if !(out.status.success() && !s.is_empty()) {
-            return None;
+            return Ok(None);
         }
         if !s.ends_with(".xmod") {
             s.push_str(".xmod");
         }
-        Some(s)
+        Ok(Some(s))
     }
 
     /// A test drive is being compiled or placed (not startable again yet).
@@ -397,9 +438,7 @@ impl Browser {
                 self.open_level(&p);
             }
             if ui.button("…").on_hover_text("choose the folder").clicked() {
-                if let Some(d) = Self::choose_folder() {
-                    self.open_level(&d);
-                }
+                self.ask(Dialog::OpenLevel, Self::pick_folder);
             }
         });
         if let Some(d) = self.level.confirm_open.clone() {
