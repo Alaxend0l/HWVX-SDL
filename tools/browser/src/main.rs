@@ -1315,12 +1315,17 @@ impl Browser {
             } else {
                 let mut summary = d.clone();
                 if let Some(m) = summary.as_object_mut() {
-                    for k in ["seq", "ok", "id", "kind", "type", "offset", "size", "bytes", "slots"] {
+                    for k in ["seq", "ok", "id", "kind", "type", "offset", "size", "bytes", "slots", "tac"] {
                         m.remove(k);
                     }
                 }
                 if summary.as_object().is_some_and(|m| !m.is_empty()) {
                     ui.monospace(serde_json::to_string_pretty(&summary).unwrap_or_default());
+                }
+                if d["tac"].is_object() {
+                    ui.separator();
+                    ui.strong("Trigger");
+                    tac_grid(ui, &d["tac"], &mut nav, "tac");
                 }
                 if let Some(slots) = d["slots"].as_array() {
                     ui.separator();
@@ -1974,6 +1979,57 @@ fn store_value(d: &mut Value, path: &str, value: Value) {
         };
     }
     *at = value;
+}
+
+/// A decoded trigger (the `tac` of a trigger node): named fields in a grid, enums and
+/// keywords by their names, links as clickable node ids; the raw bytes stay below.
+fn tac_grid(ui: &mut egui::Ui, v: &Value, nav: &mut Option<String>, at: &str) {
+    match v {
+        Value::Object(m) => {
+            egui::Grid::new(("taco", at)).num_columns(2).striped(true).spacing([12.0, 4.0]).show(ui, |ui| {
+                for (k, x) in m {
+                    ui.label(k);
+                    tac_cell(ui, x, nav, &format!("{at}/{k}"));
+                    ui.end_row();
+                }
+            });
+        }
+        Value::Array(a) => {
+            egui::Grid::new(("tacal", at)).num_columns(2).striped(true).spacing([12.0, 4.0]).show(ui, |ui| {
+                for (i, x) in a.iter().enumerate() {
+                    ui.label(egui::RichText::new(format!("{i}")).weak().small());
+                    tac_cell(ui, x, nav, &format!("{at}/{i}"));
+                    ui.end_row();
+                }
+            });
+        }
+        _ => tac_cell(ui, v, nav, at),
+    }
+}
+
+fn tac_cell(ui: &mut egui::Ui, v: &Value, nav: &mut Option<String>, at: &str) {
+    match v {
+        Value::Object(_) | Value::Array(_) => {
+            ui.vertical(|ui| tac_grid(ui, v, nav, at));
+        }
+        Value::String(s) if s.contains('/') && s.len() < 200 => {
+            if ui.link(s).clicked() {
+                *nav = Some(s.clone());
+            }
+        }
+        Value::String(s) => {
+            ui.label(s);
+        }
+        Value::Number(n) => {
+            ui.monospace(n.to_string());
+        }
+        Value::Bool(b) => {
+            ui.label(if *b { "yes" } else { "no" });
+        }
+        _ => {
+            ui.label(egui::RichText::new("–").weak());
+        }
+    }
 }
 
 fn hex_dump(hex: &str) -> String {

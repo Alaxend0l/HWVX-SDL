@@ -350,9 +350,21 @@ static int LinkFieldAt(const JsonNode *root, const JsonNode *prop, const CType *
         SDL_snprintf(path + n, pathSize - n, "/%u", i);
         return LinkFieldAt(root, Json_Get(prop, "items"), t, dim + 1, off + i * elem, rel, path, pathSize, link);
     }
-    if (prop != NULL && Json_Get(prop, "x-link") != NULL) {
-        *link = Json_Get(prop, "x-link");
-        return off == rel;
+    {
+        const JsonNode *lk = Json_Get(prop, "x-link");
+        const JsonNode *a;
+
+        if (lk == NULL) {       /* a tagged union: the link of its string branch (param, data) */
+            for (a = Json_Get(prop, "anyOf") != NULL ? Json_Get(prop, "anyOf")->child : NULL; a != NULL; a = a->next) {
+                if ((lk = Json_Get(a, "x-link")) != NULL) {
+                    break;
+                }
+            }
+        }
+        if (lk != NULL) {
+            *link = lk;
+            return off == rel;
+        }
     }
     def = RefOf(root, prop);
     if (def != NULL) {
@@ -576,6 +588,7 @@ void Viewer_BuildGraph(VPack *vp) {
             if (NodeAt(vp, off + i * 0x2C) == NULL && (nd = AddNode(vp, VN_TRIGGER, id, off + i * 0x2C, 0x2C, -1)) != NULL) {
                 nd->index = i;
                 nd->type = "Trigger";
+                nd->schema = Viewer_Schema("Trigger");    /* its fields by name, and the TAC read below */
             }
         }
     }
@@ -932,6 +945,414 @@ static void WriteVec(JsonWriter *w, const char *key, const f32 *v, int n) {
     Jw_EndArray(w);
 }
 
+/* ---- a trigger table record, read by the schema (tools/xdl_tac.py's read side) ----- */
+
+/* The name of the number `v` in an x-enum/x-tokens/x-operands map, or NULL. */
+static const char *EnumName(const JsonNode *map, u32 v) {
+    char key[12];
+
+    SDL_snprintf(key, sizeof(key), "%u", v);
+    return map != NULL ? Json_GetString(map, key, NULL) : NULL;
+}
+
+/* The x-variants parameter layout of `kind` of "TriggerType"/"ActionType", or NULL. */
+static const JsonNode *VariantLayout(const JsonNode *root, const char *en, const char *kind) {
+    return kind != NULL ? Json_Get(Json_Get(Json_Get(root, "x-variants"), en), kind) : NULL;
+}
+
+/* The block a pointer slot at `slot` points at: its start, and its end (the node
+ * starting there, or the pack's end). VIEWER_NO_OFFSET: no pointer there. */
+static u32 BlockOf(VPack *vp, u32 slot, u32 *end) {
+    u32 t = Target(vp, slot);
+    VNode *nd;
+
+    *end = VIEWER_NO_OFFSET;
+    if (t == VIEWER_NO_OFFSET) {
+        return VIEWER_NO_OFFSET;
+    }
+    nd = NodeAt(vp, t);
+    *end = nd != NULL ? t + nd->size : vp->size;
+    return t;
+}
+
+/* A word cursor through a parameter list [off, end); a field past the end leaves the
+ * rest of the object out (bad) instead of failing the whole node. */
+typedef struct TacRead {
+    JsonWriter *w;
+    VPack *vp;
+    const JsonNode *root;         /* the Trigger schema: x-enum, x-tokens, x-cases... */
+    u32 o, end;
+    int bad;
+    struct { const char *name; u32 n; } seen[24];   /* lists read so far, for "scratch" */
+    int numSeen;
+} TacRead;
+
+static int TacWord(TacRead *r, u32 *out) {
+    if (r->bad || r->o + 4 > r->end) {
+        r->bad = 1;
+        *out = 0;
+        return 0;
+    }
+    *out = RdU32(r->vp, r->o);
+    r->o += 4;
+    return 1;
+}
+
+static void TacLink(TacRead *r, const char *key) {
+    char text[320];
+
+    if (r->bad) {
+        Viewer_WriteNull(r->w, key);
+        return;
+    }
+    if (IsPointerSlot(r->vp, r->o)) {
+        if (LinkText(r->vp, r->o, "object", text, sizeof(text))) {
+            Jw_String(r->w, key, text);
+        } else {
+            Viewer_WriteNull(r->w, key);
+        }
+        r->o += 4;
+        return;
+    }
+    {
+        u32 w = 0;
+
+        TacWord(r, &w);
+        if (w == 0) {
+            Viewer_WriteNull(r->w, key);
+        } else {
+            Jw_Int(r->w, key, w);
+        }
+    }
+}
+
+/* "any": a link where the pack has a pointer slot, a number elsewhere. */
+static void TacAny(TacRead *r, const char *key) {
+    if (!r->bad && IsPointerSlot(r->vp, r->o)) {
+        TacLink(r, key);
+    } else {
+        u32 w = 0;
+
+        TacWord(r, &w);
+        Jw_Int(r->w, key, w);
+    }
+}
+
+static void TacRemember(TacRead *r, const char *name, u32 n) {
+    if (r->numSeen < (int)SDL_arraysize(r->seen)) {
+        r->seen[r->numSeen].name = name;
+        r->seen[r->numSeen].n = n;
+        r->numSeen++;
+    }
+}
+
+static u32 TacRecalled(TacRead *r, const char *name) {
+    int i;
+
+    for (i = 0; i < r->numSeen; i++) {
+        if (SDL_strcmp(r->seen[i].name, name) == 0) {
+            return r->seen[i].n;
+        }
+    }
+    return 0;
+}
+
+/* One parameter object under `key` (NULL: inline in the caller's): the layout items
+ * [kind, name, extra?] in order. */
+static void TacItems(TacRead *r, const JsonNode *items, const char *key) {
+    const JsonNode *it;
+
+    Jw_BeginObject(r->w, key, 0);
+    for (it = items != NULL ? items->child : NULL; it != NULL && !r->bad; it = it->next) {
+        const JsonNode *f = it->child;
+        const char *k = f != NULL ? f->string : NULL;
+        const char *name = f != NULL && f->next != NULL ? f->next->string : NULL;
+        const char *extra = f != NULL && f->next != NULL && f->next->next != NULL ? f->next->next->string : NULL;
+        u32 w = 0;
+
+        if (k == NULL || name == NULL) {
+            continue;
+        }
+        if (SDL_strcmp(k, "u32") == 0) {
+            TacWord(r, &w);
+            Jw_Int(r->w, name, w);
+        } else if (SDL_strcmp(k, "s32") == 0) {
+            TacWord(r, &w);
+            Jw_Int(r->w, name, (s32)w);
+        } else if (SDL_strcmp(k, "f32") == 0) {
+            f32 v;
+
+            TacWord(r, &w);
+            SDL_memcpy(&v, &w, 4);
+            Jw_Float(r->w, name, v);
+        } else if (SDL_strcmp(k, "vec3") == 0) {
+            f32 v[3];
+            int i;
+
+            for (i = 0; i < 3; i++) {
+                TacWord(r, &w);
+                SDL_memcpy(&v[i], &w, 4);
+            }
+            WriteVec(r->w, name, v, 3);
+        } else if (SDL_strcmp(k, "token") == 0) {
+            const char *n;
+
+            TacWord(r, &w);
+            n = EnumName(Json_Get(r->root, "x-tokens"), w);
+            if (n != NULL) {
+                Jw_String(r->w, name, n);
+            } else {
+                Jw_Int(r->w, name, w);
+            }
+        } else if (SDL_strcmp(k, "link") == 0) {
+            TacLink(r, name);
+        } else if (SDL_strcmp(k, "any") == 0) {
+            TacAny(r, name);
+        } else if (SDL_strcmp(k, "list") == 0) {
+            u32 n, i;
+
+            TacWord(r, &n);
+            TacRemember(r, name, n);
+            Jw_BeginArray(r->w, name, 0);
+            for (i = 0; i < n && !r->bad; i++) {
+                TacLink(r, NULL);
+            }
+            Jw_EndArray(r->w);
+        } else if (SDL_strcmp(k, "scratch") == 0) {
+            /* the words another field's list already read: repeat their count */
+            u32 n = TacRecalled(r, extra != NULL ? extra : ""), i;
+
+            Jw_BeginArray(r->w, name, 1);
+            for (i = 0; i < n && !r->bad; i++) {
+                TacWord(r, &w);
+                Jw_Int(r->w, NULL, w);
+            }
+            Jw_EndArray(r->w);
+        } else if (SDL_strcmp(k, "operand") == 0) {
+            const char *kind;
+
+            TacWord(r, &w);
+            kind = EnumName(Json_Get(r->root, "x-operands"), w);
+            Jw_BeginObject(r->w, name, 0);
+            if (kind != NULL && SDL_strcmp(kind, "constant") == 0) {
+                f32 v;
+
+                TacWord(r, &w);
+                SDL_memcpy(&v, &w, 4);
+                Jw_Float(r->w, "const", v);
+            } else if (kind != NULL && SDL_strcmp(kind, "variable") == 0) {
+                TacLink(r, "variable");
+            } else if (kind != NULL && SDL_strcmp(kind, "code_variable") == 0) {
+                TacWord(r, &w);
+                Jw_Int(r->w, "code", w);
+                TacAny(r, "arg");
+            } else {
+                Jw_Int(r->w, "type", w);
+            }
+            Jw_EndObject(r->w);
+        } else if (SDL_strcmp(k, "codevar") == 0) {
+            TacWord(r, &w);
+            Jw_BeginObject(r->w, name, 0);
+            Jw_Int(r->w, "var", w);
+            if (w < 100) {
+                u32 n, i;
+
+                TacWord(r, &n);
+                Jw_BeginArray(r->w, "cars", 1);
+                for (i = 0; i < n && !r->bad; i++) {
+                    TacLink(r, NULL);
+                }
+                Jw_EndArray(r->w);
+            } else {
+                TacAny(r, "arg");
+            }
+            Jw_EndObject(r->w);
+        } else if (SDL_strcmp(k, "switch") == 0) {
+            const JsonNode *cs = Json_Get(Json_Get(Json_Get(r->root, "x-cases"), extra != NULL ? extra : ""), NULL);
+            char key12[12];
+
+            TacWord(r, &w);
+            SDL_snprintf(key12, sizeof(key12), "%u", w);
+            cs = cs != NULL ? Json_Get(cs, key12) : NULL;
+            Jw_BeginObject(r->w, name, 0);
+            if (cs != NULL) {
+                Jw_String(r->w, "kind", Json_GetString(cs, "kind", ""));
+                TacItems(r, Json_Get(cs, "items"), NULL);   /* its fields, in this object */
+            } else {
+                Jw_Int(r->w, "case", w);
+            }
+            Jw_EndObject(r->w);
+        } else if (SDL_strcmp(k, "string") == 0) {
+            u32 p, z, ln;
+            const u8 *base = Base(r->vp);
+
+            for (p = r->o; p < r->end && base[p] != 0; p++) {
+            }
+            if (p >= r->end) {
+                r->bad = 1;
+                Viewer_WriteNull(r->w, name);
+                continue;
+            }
+            z = p;
+            ln = (z - r->o + 4) & ~(u32)3;
+            for (p = z + 1; p < r->o + ln; p++) {
+                if (p < r->end && base[p] != 0) {
+                    r->bad = 1;
+                    break;
+                }
+            }
+            if (r->o + ln > r->end) {
+                r->bad = 1;
+            }
+            {
+                char text[256];
+                size_t n = SDL_min((size_t)(z - r->o), sizeof(text) - 1);
+
+                SDL_memcpy(text, base + r->o, n);
+                text[n] = '\0';
+                Jw_String(r->w, name, text);
+            }
+            r->o += ln;
+        } else if (SDL_strcmp(k, "table") == 0) {
+            const JsonNode *rec = Json_Get(Json_Get(r->root, "x-records"), extra != NULL ? extra : "");
+            u32 n, i;
+
+            TacWord(r, &n);
+            Jw_BeginArray(r->w, name, 0);
+            for (i = 0; i < n && !r->bad; i++) {
+                TacItems(r, rec, NULL);
+            }
+            Jw_EndArray(r->w);
+        } else if (SDL_strcmp(k, "words") == 0) {
+            Jw_BeginArray(r->w, name, 1);
+            while (!r->bad && r->o + 4 <= r->end) {
+                TacAny(r, NULL);
+            }
+            Jw_EndArray(r->w);
+        } else if (SDL_strcmp(k, "tail") == 0) {
+            if (r->end > r->o) {
+                Jw_Hex(r->w, name, Base(r->vp) + r->o, r->end - r->o);
+            }
+            r->o = r->end;
+        }
+    }
+    Jw_EndObject(r->w);
+}
+
+/* The parameter block of `type`'s kind at slot `off + field` of the record at `off`. */
+static void TacParams(VPack *vp, const JsonNode *root, JsonWriter *w, const char *key, u32 off, u32 field,
+                      const char *en, const char *kind) {
+    const JsonNode *lay = VariantLayout(root, en, kind);
+    u32 end, t = BlockOf(vp, off + field, &end);
+
+    if (lay != NULL && t != VIEWER_NO_OFFSET) {
+        TacRead r = { w, vp, root, t, end, 0, { { NULL, 0 } }, 0 };
+
+        TacItems(&r, lay, key);
+    } else {
+        char text[320];
+
+        if (IsPointerSlot(vp, off + field) && LinkText(vp, off + field, "object", text, sizeof(text))) {
+            Jw_String(w, key, text);
+        } else if (InRange(off + field, 4, vp->size) && RdU32(vp, off + field) != 0) {
+            Jw_Int(w, key, RdU32(vp, off + field));
+        } else {
+            Viewer_WriteNull(w, key);
+        }
+    }
+}
+
+static void TacAction(VPack *vp, const JsonNode *root, JsonWriter *w, u32 off) {
+    const JsonNode *aprops = Json_Get(Json_Get(Json_Get(root, "$defs"), "TriggerAction"), "properties");
+    u32 t = RdU32(vp, off);
+    const char *name = EnumName(Json_Get(Json_Get(aprops, "type"), "x-enum"), t);
+
+    Jw_BeginObject(w, NULL, 0);
+    if (name != NULL) {
+        Jw_String(w, "type", name);
+    } else {
+        Jw_Int(w, "type", t);
+    }
+    TacParams(vp, root, w, "data", off, 0x04, "ActionType", name);
+    {
+        s32 d;
+
+        SDL_memcpy(&d, Base(vp) + off + 0x0C, 4);
+        Jw_Int(w, "delayInit", d);
+    }
+    {
+        u32 c = RdU32(vp, off + 0x10);
+
+        if (c == 0xFFFFFFFFu) {
+            Jw_String(w, "count", "always");
+        } else {
+            Jw_Int(w, "count", c);
+        }
+    }
+    {
+        s32 d;
+
+        SDL_memcpy(&d, Base(vp) + off + 0x14, 4);
+        Jw_Int(w, "delay", d);
+    }
+    Jw_EndObject(w);
+}
+
+static void TacActionArray(VPack *vp, const JsonNode *root, JsonWriter *w, const char *key, u32 off, u32 slot,
+                           u32 countSlot) {
+    u32 n = RdU32(vp, off + countSlot), t = Target(vp, off + slot), i;
+
+    if (t == VIEWER_NO_OFFSET || n == 0 || n > 0x1000 || !InRange(t, n * 0x18, vp->size)) {
+        return;     /* no list: leave the key out (as an empty one in the files) */
+    }
+    Jw_BeginArray(w, key, 0);
+    for (i = 0; i < n; i++) {
+        TacAction(vp, root, w, t + i * 0x18);
+    }
+    Jw_EndArray(w);
+}
+
+/* A trigger record at `off`, read by the Trigger schema: names for the type and mode,
+ * the type's parameter object, its conditions (which nest) and action lists. */
+static void TacTrigger(VPack *vp, const JsonNode *root, JsonWriter *w, const char *key, u32 off, int depth) {
+    const JsonNode *props = Json_Get(root, "properties");
+    u32 t = RdU32(vp, off);
+    const char *name = EnumName(Json_Get(Json_Get(props, "type"), "x-enum"), t);
+    u32 n = RdU32(vp, off + 0x10);
+
+    Jw_BeginObject(w, key, 0);
+    if (name != NULL) {
+        Jw_String(w, "type", name);
+    } else {
+        Jw_Int(w, "type", t);
+    }
+    TacParams(vp, root, w, "param", off, 0x04, "TriggerType", name);
+    if (n > 0 && n <= 0x1000 && depth < 4) {
+        u32 a = Target(vp, off + 0x0C), i;
+
+        if (a != VIEWER_NO_OFFSET && InRange(a, n * 0x2C, vp->size)) {
+            Jw_BeginArray(w, "conditions", 0);
+            for (i = 0; i < n; i++) {
+                TacTrigger(vp, root, w, NULL, a + i * 0x2C, depth + 1);
+            }
+            Jw_EndArray(w);
+        }
+    }
+    TacActionArray(vp, root, w, "actions", off, 0x14, 0x1C);
+    TacActionArray(vp, root, w, "elseActions", off, 0x18, 0x20);
+    {
+        u8 m = Base(vp)[off + 0x28];
+        const char *mn = EnumName(Json_Get(Json_Get(props, "mode"), "x-enum"), m);
+
+        if (mn != NULL) {
+            Jw_String(w, "mode", mn);
+        } else {
+            Jw_Int(w, "mode", m);
+        }
+    }
+    Jw_EndObject(w);
+}
+
 /* The node each of the pack's 4-byte words is part of: vp->owner, and a
  * geometry's level and group records (not nodes of their own: a group's
  * texture slot belongs to its geometry). Freed by the caller (SDL_free). */
@@ -1059,6 +1480,14 @@ void Viewer_WriteNode(JsonWriter *w, VPack *vp, VNode *nd) {
         Jw_Int(w, "index", nd->index);
         Jw_Int(w, "textureId", GETP(vp->pack->textureIDs)[nd->index]);
         break;
+    case VN_TRIGGER: {
+        const JsonNode *root = Viewer_Schema("Trigger");
+
+        if (root != NULL && InRange(nd->off, 0x2C, vp->size)) {
+            TacTrigger(vp, root, w, "tac", nd->off, 0);
+        }
+        break;
+    }
     default:
         break;
     }
