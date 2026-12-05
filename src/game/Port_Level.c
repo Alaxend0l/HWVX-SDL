@@ -3512,10 +3512,20 @@ static int TestDrive(void) {
     return on;
 }
 
+/* The state last reported here: the decomp's StateManager_GotoState
+ * transition, kept for an embedder (HWVX-Godot's host) to expose as a
+ * property; -1/"" until the first transition. */
+static int s_lastState = -1;
+
+int Port_LevelState(void) {
+    return s_lastState;
+}
+
 void Port_LevelStateChanged(int from, int to) {
     static int raced;
 
     (void)from;
+    s_lastState = to;
     if (!TestDrive()) {
         return;
     }
