@@ -79,3 +79,7 @@ scratch-pref/
 
 # third-party asset packs (assets/prompts/README.md)
 thirdparty/
+
+# Godot editor sidecars when this tree sits inside a Godot project
+# (HWVX-Godot scans assets/ and writes *.png.import next to the PNGs)
+*.import
