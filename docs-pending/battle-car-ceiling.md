@@ -272,9 +272,10 @@ walls actually appear in, playing at the cap, is: the world's vehicle pack list,
 trails, and then the physics itself - the substep loop jams on cars wedged against cars, the jam
 launches them off the level, and the frame time follows. So 15 AI is only playable if the feature
 also takes the fixes for that jam, and they now exist as two rows on the launcher's Settings page:
-the **jam fix** (`jamfix=on`, `Port_JamFixOn`: the corner sweep, the corner-velocity clamp, the
-sub-step floor that ends a wedged frame, and the post-frame speed and spin clamp on a frame that
-ran its sub-steps out) and the **fall guard** (`fallfix=on`, `Port_FallFixOn`,
+the **substep budget** (`substeps=on`, `Port_SubstepBudgetOn`: each thing settles its own 12
+contacts a frame instead of every thing sharing the release's 102, so one wedged car runs out its
+own share and no other car loses the frame - the measured 598 jam frames above are that freeze)
+and the **fall guard** (`fallfix=on`, `Port_FallFixOn`,
 `game/Port_FallGuard.c`: the net under a car the level's own data would never bring back). Both are
 off by default, because off is the release's physics exactly - which is what the attract demo and
 the frame-identical tests run against - so the question the feature has to answer is whether to
@@ -282,4 +283,7 @@ leave them to the player or to imply them above the release's 3 AI opponents. Th
 sparks of a 16-car pile-up exhaust (`debris[128]`, thing type 6) is raised in the experiment with
 `PORT_THING_EXTRA_DEBRIS`; a real feature wants the same for its extra cars. Without the two
 switches, a cap of 16 is a cap on a battle that destroys itself in about 15 game seconds: the
-measured columns above are the difference.
+measured columns above are the difference. (The first cut of the fix, the **jam fix** - the corner
+sweep, the corner-velocity clamp, the sub-step floor and the post-frame speed clamp those columns
+measure - has since been replaced by the per-car budget, which stops the freeze at its source
+instead of clamping what it invents.)

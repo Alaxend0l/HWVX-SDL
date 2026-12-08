@@ -94,7 +94,7 @@ typedef struct Thing {
     PTR32(void) trigger;               /* 0x90 kind-specific: trigger / spawn slot */
     PTR32(void) player;                /* 0x94 owning Player, if any */
     u32 lightIndex;                    /* 0x98 into g_ThingLightingData, -1: none */
-    u8 pad9C[4];                       /* 0x9C */
+    u32 substeps;                      /* 0x9C port: contacts settled this frame (the per-car substep budget, ThingManager.c) */
     PTR32(struct Thing) prev;          /* 0xA0 list links (ThingManagerList_*) */
     PTR32(struct Thing) next;          /* 0xA4 */
     u32 type;                          /* 0xA8 index into the free lists */
@@ -123,6 +123,7 @@ THING_ASSERT_OFFSET(vtable, 0x8C);
 THING_ASSERT_OFFSET(trigger, 0x90);
 THING_ASSERT_OFFSET(player, 0x94);
 THING_ASSERT_OFFSET(lightIndex, 0x98);
+THING_ASSERT_OFFSET(substeps, 0x9C);
 THING_ASSERT_OFFSET(prev, 0xA0);
 THING_ASSERT_OFFSET(next, 0xA4);
 THING_ASSERT_OFFSET(type, 0xA8);

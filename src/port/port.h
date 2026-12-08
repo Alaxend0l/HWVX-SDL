@@ -339,18 +339,14 @@ u32 Port_RoundCars(void);
 /* 1 when it is the car count, and not the Settings rows, that has the guards on (the log lines
  * in game/ThingManager.c say so). */
 int Port_PhysicsGuardsImplied(void);
-/* The physics jam fix (port.c; game/CarA.c sweeps the car's box corners, game/ThingManager.c
- * moves the things in substeps), off by default: graphics.cfg "jamfix=on|off" and the launcher's
- * Settings page, HWVX_JAMFIX=1|0 wins over both the row and the car count, for one run. A car
- * wedged between two things jams the substep loop, and the loop then measures the position's own
- * rounding as a speed, which the impulse solver amplifies until the car is launched off the level
- * (HWVX-SDL/docs-pending/atom-blaster-oob-jam.md). Off, the collision code is the release's
- * exactly. On: a corner that has not moved past that rounding is resting, a corner velocity over
- * what the car's speed and spin account for is taken back to it, a substep shorter than a real
- * slice of the frame counts as no progress and the wedged frame stops spending its budget on
- * them, and a frame that runs its 102 substeps out caps the cars' speed and spin instead of
- * launching them. */
-int Port_JamFixOn(void);
+/* The per-car substep budget (game/ThingManager.c), off by default: graphics.cfg "substeps=on|off"
+ * and the launcher's Settings page, HWVX_SUBSTEPS=1|0 wins over both the row and the car count,
+ * for one run. The release moves the world in substeps, one contact settled per substep, and caps
+ * a frame at 102 of them across every thing: one car wedged out of bounds spends them on its own
+ * zero-time contacts and every other car loses the rest of the frame (docs-pending/atom-blaster-oob-jam.md,
+ * docs-pending/battle-car-ceiling.md). On, each thing gets its own 12 contacts and the frame's
+ * shared cap becomes 12 times the things that move, so a wedged car freezes only itself. */
+int Port_SubstepBudgetOn(void);
 /* The out-of-world guard (game/Port_FallGuard.c), off by default: graphics.cfg "fallfix=on|off"
  * and the launcher's Settings page, and the same car-count rule as the jam fix, with
  * HWVX_FALLFIX=1|0 winning over both for one run. A car that has gone below the world's collision

@@ -625,43 +625,15 @@ static u32 s_maxIters;
 static u32 s_jamFrames;
 static u32 s_ciDropped;
 static u32 s_launches;
-static u32 s_jamClampedCars;
 
-/* The jam fix's second half (the launcher's Settings, Port_JamFixOn): a frame that ran its
- * 102 substeps out has spent it kicking its cars with velocities the collapsed substep times
- * invented (docs-pending/atom-blaster-oob-jam.md). Take the speed and spin back to what a car
- * really does, so a jam costs time instead of launching cars off the level. The corner guard
- * in CarA_DynamicRotation is what stops the velocities being invented at all; this is the net
- * under it. */
-#define JAMFIX_SPEED_MAX 400.0f   /* units/s: over three times the fastest a car drives (~160) */
-#define JAMFIX_SPIN_MAX 20.0f     /* rad/s: a jammed car's spin grew past 100, one per substep */
-/* A substep below this is no progress: the wedge's contacts are 70 ns apart, a real slice of a
- * 60 Hz frame is 1.7e-4 s and the release's own bail looks at 1e-5. */
-#define JAMFIX_DT_FLOOR 1e-5f
-/* A run of this many sub-steps under the floor ends the frame: a frame that has spent eight
- * steps on contacts a hair apart is not going to converge, and the next frame starts again. */
-#define JAMFIX_BRAKES_MAX 8
-
-static void ClampJammedCar(CarA *car) {
-    Thing *t = &car->base;
-    f32 sp2 = PSVECDotProduct(&t->vel, &t->vel);
-    f32 m;
-
-    if (sp2 > JAMFIX_SPEED_MAX * JAMFIX_SPEED_MAX) {
-        m = JAMFIX_SPEED_MAX / sqrtf(sp2);
-        t->vel.x *= m;
-        t->vel.y *= m;
-        t->vel.z *= m;
-        s_jamClampedCars++;
-    }
-    sp2 = PSVECDotProduct(&car->localAxis, &car->localAxis);
-    if (sp2 > JAMFIX_SPIN_MAX * JAMFIX_SPIN_MAX) {
-        m = JAMFIX_SPIN_MAX / sqrtf(sp2);
-        car->localAxis.x *= m;
-        car->localAxis.y *= m;
-        car->localAxis.z *= m;
-    }
-}
+/* The per-car substep budget (the launcher's Settings, Port_SubstepBudgetOn): the contacts a
+ * thing may settle in one frame. The release shares one cap of 102 across the whole world, so
+ * one car wedged out of bounds spends the frame's 102 on its own zero-time contacts and every
+ * other car loses the rest of the frame (docs-pending/battle-car-ceiling.md). 12 is the same
+ * share the release's 102 gives each of its 8 cars; on, each thing gets its own 12 and the
+ * frame's shared cap grows to 12 times the things that move, so a wedged car costs only its
+ * own time. */
+#define SUBSTEPS_PER_CAR 12
 
 static inline void CI_Add(Thing *a, Thing *b) {
     s32 i;
@@ -723,9 +695,8 @@ void ThingManager_MoveThings_DARYL_SUBTICK(void)
     u32 k;
     u32 gridFlags;
     u32 stuck;
-    s32 brakes;                 /* the jam fix: substeps shorter than JAMFIX_DT_FLOOR in a row */
-    int braked;                 /* the jam fix: this substep was one of them */
-    int jamFix;                 /* the jam fix's guards, read once per frame */
+    int budget;                 /* the per-car budget (Port_SubstepBudgetOn), read once per frame */
+    u32 iterMax;                /* the frame's shared cap: the release's 102, or the budget times the movers */
     u32 iters;
     f32 elapsed;
     f32 dtStep;
@@ -738,8 +709,7 @@ void ThingManager_MoveThings_DARYL_SUBTICK(void)
 #define HIT_SURFACE P(MovePhys, hit.material)
 
     stuck = 0;
-    brakes = 0;
-    jamFix = Port_JamFixOn();
+    budget = Port_SubstepBudgetOn();
     iters = 0;
     elapsed = 0.0f;
     numMoved = 0;
@@ -751,6 +721,7 @@ void ThingManager_MoveThings_DARYL_SUBTICK(void)
             THING_VFN(thing, THING_V_PRE_MOVE, void (*)(Thing *))(thing);
         }
         thing->flags &= ~0x1A040;
+        thing->substeps = 0;   /* the per-car budget: each thing's share of the frame, counted anew */
         if (thing->collisionType == THING_COLLIDE_NONE) {
             continue;
         }
@@ -764,6 +735,12 @@ void ThingManager_MoveThings_DARYL_SUBTICK(void)
         Thing_DynamicGridMove(thing, g_fDeltaTimeSec);
     }
 
+    /* The release's own cap: 102 contacts for the whole frame. With the per-car budget the
+     * cap is instead the budget times the things that move: every substep settles a contact
+     * for some thing under its cap, and a thing out of its cap stops offering contacts, so
+     * the loop ends on its own. */
+    iterMax = budget ? SUBSTEPS_PER_CAR * (u32)numMoved : 100;
+
     do {
         hit.thingA = 0;
         hit.thingB = 0;
@@ -776,6 +753,9 @@ void ThingManager_MoveThings_DARYL_SUBTICK(void)
             t->flags |= THING_FLAG_IN_COLLISION_PASS;
             if (t->flags & 0x40) {
                 continue;
+            }
+            if (budget && t->substeps >= SUBSTEPS_PER_CAR) {
+                continue;   /* the per-car budget: this thing has settled its share of the frame */
             }
             if (t->flags & THING_FLAG_RELEASED) {
                 continue;
@@ -939,20 +919,6 @@ void ThingManager_MoveThings_DARYL_SUBTICK(void)
             }
         }
 
-        braked = 0;
-        if (jamFix && dt > 0.0f && dt < JAMFIX_DT_FLOOR) {
-            /* The wedge's signature: the solver finds a contact 70 ns away, resolves it,
-             * finds the next one 70 ns away again. Each step is honest on its own, and a
-             * frame of them is 102 grid queries that move nothing (the step below the floor
-             * is still taken, so the release's physics is what runs). Count the run, and
-             * when it says the frame is not going to converge, spend no more of the frame
-             * here: what is left of it goes as the release spends a frame that runs its 102
-             * substeps out. See Port_JamFixOn. */
-            braked = 1;
-            if (++brakes >= JAMFIX_BRAKES_MAX) {
-                elapsed = g_fDeltaTimeSec;
-            }
-        }
         if (dt <= 0.0f) {
             /* no progress: after 10 such steps stop the things in contact */
             stuck++;
@@ -973,9 +939,6 @@ void ThingManager_MoveThings_DARYL_SUBTICK(void)
             }
         } else {
             stuck = 0;
-            if (!braked) {
-                brakes = 0;
-            }
             for (i = 0; i < numMoved; i++) {
                 t = moved[i];
                 if (!(t->flags & THING_FLAG_AT_REST)) {
@@ -989,6 +952,10 @@ void ThingManager_MoveThings_DARYL_SUBTICK(void)
 
         if (HIT_A != NULL) {
             /* the impulse along the normal between A and B (or the surface) */
+            HIT_A->substeps++;
+            if (HIT_B != NULL) {
+                HIT_B->substeps++;
+            }
             f32 vA = PSVECDotProduct(&hit.normal, &HIT_A->vel);
             f32 vB = 0.0f;
             f32 invMassA = 0.0f;
@@ -1201,7 +1168,7 @@ void ThingManager_MoveThings_DARYL_SUBTICK(void)
             THING_VFN(t, THING_V_DYNAMIC_ROTATION, void (*)(Thing *, f32))(t, dt);
             t->flags &= ~THING_FLAG_IN_COLLISION_PASS;
         }
-        if (dt < 0.00001f && iters > 100) {
+        if (dt < 0.00001f && iters > iterMax) {
             elapsed = g_fDeltaTimeSec;
         }
         elapsed += dt;
@@ -1214,15 +1181,8 @@ void ThingManager_MoveThings_DARYL_SUBTICK(void)
     if (iters > (s32)s_maxIters) {
         s_maxIters = (u32)iters;
     }
-    if (iters > 100) {
+    if (iters > iterMax) {
         s_jamFrames++;
-        if (Port_JamFixOn()) {
-            for (i = 0; i < numMoved; i++) {
-                if ((u8 *)GETP(moved[i]->vtable) == g_carAVTable) {
-                    ClampJammedCar((CarA *)moved[i]);
-                }
-            }
-        }
     }
     if ((s_substepFrames % 300) == 0) {
         char falls[48] = "", why[64] = "";
@@ -1231,16 +1191,16 @@ void ThingManager_MoveThings_DARYL_SUBTICK(void)
             snprintf(falls, sizeof(falls), ", the fall guard has put %u cars back",
                      (unsigned)Port_FallGuard_Rescues());
         }
-        if (Port_PhysicsGuardsImplied() && (Port_JamFixOn() || Port_FallFixOn())) {
+        if (Port_PhysicsGuardsImplied() && (budget || Port_FallFixOn())) {
             snprintf(why, sizeof(why), ", both implied by the round's %u cars",
                      (unsigned)Port_RoundCars());
         }
-        Port_Log("physics: %u frames, %u substeps (avg %.1f, worst %u), %u frames ran the "
-                 "102 out, %u car pairs dropped for want of a slot%s%s%s",
+        Port_Log("physics: %u frames, %u substeps (avg %.1f, worst %u), %u frames ran their %u "
+                 "out, %u car pairs dropped for want of a slot%s%s%s",
                  (unsigned)s_substepFrames, (unsigned)s_substepsTotal,
                  (double)s_substepsTotal / (double)s_substepFrames, (unsigned)s_maxIters,
-                 (unsigned)s_jamFrames, (unsigned)s_ciDropped,
-                 Port_JamFixOn() ? ", the jam fix took back corners and speed" : "", why, falls);
+                 (unsigned)s_jamFrames, (unsigned)iterMax, (unsigned)s_ciDropped,
+                 budget ? ", each car on its own 12-substep budget" : "", why, falls);
     }
     /* EXPERIMENT (Port_BattleAI.h): the other half of the jam - the launch it ends in
      * (docs-pending/atom-blaster-oob-jam.md): the escape pass integrates whatever the

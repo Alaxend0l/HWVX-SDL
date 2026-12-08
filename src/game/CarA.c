@@ -1431,17 +1431,6 @@ f32 CarA_GetMass(CarA *car)
     return GETP(GETP(car->vehicleIface)->collider)->mass;
 }
 
-/* The jam fix (the launcher's Settings, HWVX_JAMFIX, Port_JamFixOn): how much a swept corner's
- * velocity may exceed what the car's own speed and spin account for, in units/s. The honest
- * measurement is exact (|dir| == |omega x r| at a normal dt, measured), so the room is for the
- * substep's own advance, not for anything the car could really do. */
-#define JAMFIX_MARGIN 60.0f
-static u32 s_jamClampedCorners;   /* EXPERIMENT: corner velocities the guard took back */
-
-u32 CarA_JamClampedCorners(void) {
-    return s_jamClampedCorners;
-}
-
 /* Vtable DynamicRotation: turns the car by its angular velocity (and the
    stunt input) over dt. The box's corners are swept by rays from the old
    pose; any hit, or the new box touching something, bounces the car instead
@@ -1486,44 +1475,9 @@ void CarA_DynamicRotation(CarA *car, f32 dt) {
         g_pNoRayCollideThing = car;
         for (i = 0; i < 8; i++) {
             if (t > 0.0f) {
-                f32 dx = obox.corners[i].x - old->corners[i].x;
-                f32 dy = obox.corners[i].y - old->corners[i].y;
-                f32 dz = obox.corners[i].z - old->corners[i].z;
-                f32 d2 = dx * dx + dy * dy + dz * dz;
-                f32 lim, dl;
-
-                /* The jam fix (launcher option, off by default; see Port_JamFixOn): the
-                 * corner's velocity is measured as a float32 position difference over the
-                 * substep's time, and in a jam that time collapses to ~7e-8 s, so one
-                 * rounding step of the position - a ulp, about 2.4e-4 at these world
-                 * coordinates - divides into a "collision velocity" of thousands that the
-                 * impulse solver then believes (docs-pending/atom-blaster-oob-jam.md).
-                 * Two guards, both in this one place: a corner that has not really moved
-                 * more than the position's own rounding is resting, and a corner velocity
-                 * past what the car's own speed and spin can account for is scaled back to
-                 * it. Off, this loop is exactly what it was. */
-                if (Port_JamFixOn()) {
-                    f32 ulp = 2.4e-7f * MagnitudeVector(&car->base.pos);
-
-                    if (d2 <= ulp * ulp) {
-                        continue;
-                    }
-                }
-                dir.x = dx / dt;
-                dir.y = dy / dt;
-                dir.z = dz / dt;
-                if (Port_JamFixOn()) {
-                    PSVECSubtract(&old->corners[i], &car->base.pos, &r);
-                    PSVECCrossProduct(&car->localAxis, &r, &v);
-                    lim = MagnitudeVector(&car->base.vel) + MagnitudeVector(&v) + JAMFIX_MARGIN;
-                    dl = MagnitudeVector(&dir);
-                    if (dl > lim) {
-                        dir.x *= lim / dl;
-                        dir.y *= lim / dl;
-                        dir.z *= lim / dl;
-                        s_jamClampedCorners++;
-                    }
-                }
+                dir.x = (obox.corners[i].x - old->corners[i].x) / dt;
+                dir.y = (obox.corners[i].y - old->corners[i].y) / dt;
+                dir.z = (obox.corners[i].z - old->corners[i].z) / dt;
                 if (RayHitsTerrainAndObjects(&old->corners[i], &dir, &t, &hit)) {
                     hitAny = 1;
                     CarA_ProcessImpulse(car, &hit.normal, &hit.pos, &dir, P(CarAMaterial, hit.material)->restitution);

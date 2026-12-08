@@ -49,7 +49,7 @@ bottom:
 | Saves | **Import saves...** and its preview (below) |
 | Convert | converting to `.xdl`: coming later |
 | Mods | coming later |
-| Settings | what `graphics.cfg` holds beyond the game's own Graphics menu, in sub-tabs (left/right on a row switches them; the last one shown is remembered): Display (windowed or fullscreen, renderer `renderer=`, resolution scale `resscale=`, PC textures `pctextures=`, draw distance `drawdist=`, split-screen detail `splitlod=`), Audio (stereo: `stereo=gc` the GameCube/PS2 pan, or `stereo=pc` the PC's wider one; movies `movies=`), Controls (mouse steering `mousesteer=`, button prompts `prompts=`), Game (main menu `mainmenu=`, jam fix `jamfix=on|off`, default off, fall guard `fallfix=on|off`, default off; both are on by themselves in a round with more than 8 cars, which is more than the release can put in one arena);
+| Settings | what `graphics.cfg` holds beyond the game's own Graphics menu, in sub-tabs (left/right on a row switches them; the last one shown is remembered): Display (windowed or fullscreen, renderer `renderer=`, resolution scale `resscale=`, PC textures `pctextures=`, draw distance `drawdist=`, split-screen detail `splitlod=`), Audio (stereo: `stereo=gc` the GameCube/PS2 pan, or `stereo=pc` the PC's wider one; movies `movies=`), Controls (mouse steering `mousesteer=`, button prompts `prompts=`), Game (main menu `mainmenu=`, substep budget `substeps=on|off`, default off, fall guard `fallfix=on|off`, default off; both are on by themselves in a round with more than 8 cars, which is more than the release can put in one arena);
 | Credits | the project (MIT licence, the repository, your own copy of the game needed), what the game is built with and each one's licence (SDL3, Mbed TLS, miniaudio, stb_vorbis, stb_image, the Input Prompts glyphs), FFmpeg's LGPL line with whether the movies found it and which release, and where the licence texts are; up/down, the d-pad or stick and the mouse wheel scroll it |
 
 The launcher opens every time the game starts, unless you tick
@@ -263,33 +263,28 @@ focus; demos and input playback ignore it. Testing:
 (`-`, `l`, `r`, `lr`) from the first frame the mouse is captured, without
 taking the real mouse (`src/port/pad.c`).
 
-The jam fix (off by default: Jam fix on the launcher's Settings page,
-`jamfix=on` in `graphics.cfg`, or `HWVX_JAMFIX=1`; `=0` turns it off; and on by
-itself in a round with more than 8 cars, which is more than the release can put
-in one arena - its four player slots with its three AI opponents, or one player
-with the six AI tiles a Battle world offers) is for a glitch that ships in the
-original game: a frame is advanced in sub-steps, and a car wedged between two
-things makes those sub-steps collapse to tens of nanoseconds while the corner's
-speed is measured as the distance its position moved divided by that time. One
-rounding step of a float position over tens of nanoseconds is a speed of
-thousands; the impulse solver believes it, kicks harder every sub-step, and
-when the frame gives up after 102 of them it integrates the speed it invented -
-the car leaves the level at tens of thousands of units per second, which is the
-Atom Blaster launch (`docs-pending/atom-blaster-oob-jam.md` measured it). In a
-Battle with more cars than the release's 3 AI opponents it happens several times
-a second, and the frame time goes with it; it is in the release at its own car
-count too, just rare there. On: a corner that has not moved past the position's
-own rounding counts as resting, a corner velocity past what the car's own speed
-and spin account for is taken back to it, a run of eight sub-steps shorter than
-a real slice of the frame ends that frame instead of running all 102 of them,
-and a frame that does run them out caps the cars' speed and spin instead of
-launching them (`src/game/CarA.c`, `src/game/ThingManager.c`). Off, the
-collision code is the release's exactly, which is what the attract demo and the
-frame-identical tests run against.
+The substep budget (off by default: Substep budget on the launcher's Settings
+page, `substeps=on` in `graphics.cfg`, or `HWVX_SUBSTEPS=1`; `=0` turns it off;
+and on by itself in a round with more than 8 cars, which is more than the
+release can put in one arena - its four player slots with its three AI
+opponents, or one player with the six AI tiles a Battle world offers) is for
+how the original's frame loop shares its work: a frame is advanced in
+sub-steps, one contact settled per sub-step, and the release caps a frame at
+102 of them for the whole world. One car clipped out of bounds - or a pile-up
+- spends those 102 on its own zero-time contacts, and the frame ends for every
+car at once: all cars stop moving while the loop keeps running (a jam like the
+Atom Blaster launch, `docs-pending/atom-blaster-oob-jam.md`, scaled to a
+Battle: `docs-pending/battle-car-ceiling.md` measured 598 of 3,000 frames
+running out at 15 AI). On, each thing gets its own 12 contacts - the same
+share the release's 102 gives each of its 8 cars - and the frame's shared cap
+becomes 12 times the things that move, so a wedged car spends only its own
+share and every other car keeps its sub-steps (`src/game/ThingManager.c`).
+Off, the collision code is the release's exactly, which is what the attract
+demo and the frame-identical tests run against.
 
 The fall guard (off by default: Fall guard on the launcher's Settings page,
 `fallfix=on` in `graphics.cfg`, or `HWVX_FALLFIX=1`; `=0` turns it off, and the
-same more-than-8-cars rule as the jam fix) is for the other half of the same
+same more-than-8-cars rule as the substep budget) is for the other half of the same
 glitch, and for a hole that is in the original game on its own. The only way
 the game brings a car back is a record in the level's data: a Teleporter with
 flag bit 4, a "kill plane", is one height and a destination, and a car below it

@@ -36,10 +36,11 @@ typedef struct PortState {
                               * GameCube did (graphics.cfg splitlod; Port_SplitScreenCoarseLOD) */
     int mouseSteer;          /* 1: the PC release's mouse steering in races (graphics.cfg
                               * mousesteer=on; Port_MouseSteerOn, pad.c) */
-    int jamFix;              /* 1: the physics jam fix (graphics.cfg jamfix=on, the launcher's
-                              * Settings; HWVX_JAMFIX overrides; Port_JamFixOn): a car wedged in
-                              * things stops inventing speed and being launched off the level
-                              * (game/CarA.c, game/ThingManager.c). 0: the release's physics. */
+    int substepBudget;       /* 1: the per-car substep budget (graphics.cfg substeps=on, the launcher's
+                              * Settings; HWVX_SUBSTEPS overrides; Port_SubstepBudgetOn): each thing gets
+                              * its own 12 contacts a frame, so one car wedged out of bounds cannot run
+                              * the frame's shared cap out and freeze every other car. 0: the release's
+                              * shared 102 (game/ThingManager.c). */
     int fallFix;             /* 1: the out-of-world guard (graphics.cfg fallfix=on, the launcher's
                               * Settings; HWVX_FALLFIX overrides; Port_FallFixOn): a car that has
                               * left the world goes back to its start tile, which worlds without a
