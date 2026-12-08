@@ -807,7 +807,11 @@ s32 LoadWorldProcess(char *world, s8 loaded)
                                 d = (s32)(k - n);
                                 nw[k] = tc[last];
                                 nw[k].car.h = 0;
-                                nw[k].mode = 0;
+                                /* mode stays the tile's own: the spawn loop ends
+                                 * every tile with ActionVehicleChangeMode(car->mode),
+                                 * whose case 0 means "despawn" (Action.c) — zeroing
+                                 * it here created each copy and released it again
+                                 * before the round began */
                                 /* distinct spawn ports, as an appended level's
                                  * starts have (the world's own AI tiles share
                                  * port 6, but a round of 16 keys its per-port

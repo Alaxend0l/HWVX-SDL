@@ -1,6 +1,7 @@
 #include "common.h"
 #include "Port_Online.h"
 #include "Port_OnlineProtocol.h"
+#include "Port_BattleAI.h"
 #include "Port_Content.h"
 #include "Port_BattleItems.h"
 #include "Port_Saves.h"
@@ -295,14 +296,15 @@ done:
     }
 }
 
-/* port: online, players 5 to 8 (Port_Online.c): their car, item and round results,
- * which the code variables keep for ports 1-4 only. Offline nothing comes here. */
-static s32 s_portExtraPorts[ONLINE_MAX_PLAYERS - RETAIL_PLAYERS][6];
+/* port: online, human players 5 to 8 (Port_Online.c), and an offline battle's
+ * AI ports past the retail four (Port_BattleAI.h): their car, item and round
+ * results, which the code variables keep for ports 1-4 only. */
+static s32 s_portExtraPorts[PORT_AI_MAX - RETAIL_PLAYERS][6];
 
 static s32 *GameSettings_PortExtraPort(s32 var, u32 arg) {
     u32 k;
 
-    if (arg <= RETAIL_PLAYERS || arg > ONLINE_MAX_PLAYERS || !Port_OnlineActive()) {
+    if (arg <= RETAIL_PLAYERS || arg > PORT_AI_MAX) {
         return NULL;
     }
     switch (var) {
