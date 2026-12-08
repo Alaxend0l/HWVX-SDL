@@ -74,6 +74,7 @@
 #include "Port_Content.h"
 #include "Interface.h"
 #include "Port_Online.h"
+#include "Port_BattleAI.h"
 #include "Port_BattleItems.h"
 
 /* The Options screen ("Game Settings"), found by its rows' texts rather than
@@ -2353,6 +2354,37 @@ static void PatchBattleOptions(InterfaceHeader *h) {
 
     memcpy(s_battleObjs, objs, n * sizeof(IfaceObjectDef));
     opponents = FindText(objs, n, "Opponents", 1);
+    if (opponents != NONE && opponents + 1 < n) {
+        /* the Opponents row: the pack's variable wraps at 3 and its list
+         * names "1".."3"; the round's cars go to PORT_AI_MAX (16), so the
+         * row wraps to 15 and names 0..15 (the list is numeric, as the
+         * kill-target lists are; State_ProgressionManager.c repeats the
+         * world's AI spawn tile for the extra cars) */
+        IfaceText *t = s_battleObjs[opponents + 1].type == IFACE_DEF_TEXT
+                           ? GETP(s_battleObjs[opponents + 1].sub) : NULL;
+        IfaceStringList *l = t != NULL && t->listMode == 1 ? GETP(t->list) : NULL;
+        IfaceVarList *avl = GETP(h->vars);
+        IfaceVar *v = l != NULL && l->fromVar && avl != NULL && l->var < avl->count
+                          ? &GETP(avl->vars)[l->var] : NULL;
+
+        if (v != NULL && v->type == IFACE_VAR_CONST && v->max == 3 && l->count >= 4 && l->count <= 5) {
+            static char oppStr[PORT_AI_MAX][3];       /* "0".."15" */
+            static PTR32(char) oppSlots[PORT_AI_MAX];
+            static u32 oppTexts[PORT_AI_MAX];
+            u32 j;
+
+            if (oppTexts[0] == 0) {
+                for (j = 0; j < PORT_AI_MAX; j++) {
+                    snprintf(oppStr[j], sizeof(oppStr[j]), "%u", (unsigned)j);
+                    SETP(oppSlots[j], oppStr[j]);
+                    oppTexts[j] = HND(&oppSlots[j]);
+                }
+            }
+            v->max = PORT_AI_MAX - 1;
+            l->count = PORT_AI_MAX;
+            SETP(l->texts, oppTexts);
+        }
+    }
     if (Port_OnlineActive() && opponents != NONE) {
         HideRow(s_battleObjs, objs, n, opponents, &s_battleHide);
     }
