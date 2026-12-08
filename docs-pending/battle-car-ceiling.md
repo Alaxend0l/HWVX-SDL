@@ -267,7 +267,12 @@ is; the ceiling only says how much slack there is, and what has to be raised wit
 player pool, the car thing pool (appended, not in place), `GetActiveCars` and the six caller
 buffers, `g_aCI`, and the per-port result stores for ports above 8.
 
-What the 16-car run adds is that those stores are not the binding constraint at 16. The order the
+What the 16-car run adds is that those stores are not the binding constraint at 16. The
+per-port result stores (`g_codeVariables.playerWins/playerStuntPoints/playerKills/playerWinner`,
+codevars `0x191-0x194`) now take the same widening as the opponents row: the online-only extras
+table (`GameSettings_PortExtraPort`) is sized to `PORT_AI_MAX` and reachable offline, so an
+AI car's port 5-16 kills and wins land in a table instead of
+`codevar: set 0x193 with argument 6, past its table: ignored`. The order the
 walls actually appear in, playing at the cap, is: the world's vehicle pack list, the 32 weapon
 trails, and then the physics itself - the substep loop jams on cars wedged against cars, the jam
 launches them off the level, and the frame time follows. So 15 AI is only playable if the feature
