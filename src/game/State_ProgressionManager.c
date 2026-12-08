@@ -799,11 +799,27 @@ s32 LoadWorldProcess(char *world, s8 loaded)
                         }
                         nw = SDL_realloc(s_battleTileCars, (size_t)total * sizeof(*nw));
                         if (nw != NULL) {
+                            f32 yaw = tc[last].rotY;
+                            s32 d;
+
                             memcpy(nw, tc, (size_t)n * sizeof(*nw));
                             for (k = n; k < (u32)total; k++) {
+                                d = (s32)(k - n);
                                 nw[k] = tc[last];
                                 nw[k].car.h = 0;
                                 nw[k].mode = 0;
+                                /* distinct spawn ports, as an appended level's
+                                 * starts have (the world's own AI tiles share
+                                 * port 6, but a round of 16 keys its per-port
+                                 * state, 0x193 and friends, by it) */
+                                nw[k].port = (u8)(7 + d);
+                                /* and fan the one tile's point out across it,
+                                 * four side by side and each row of four
+                                 * ahead of the last */
+                                nw[k].pos.x = tc[last].pos.x - SDL_cosf(yaw) * (f32)((d % 4) * 24 - 36)
+                                              + SDL_sinf(yaw) * (f32)(d / 4 * 40);
+                                nw[k].pos.z = tc[last].pos.z + SDL_sinf(yaw) * (f32)((d % 4) * 24 - 36)
+                                              + SDL_cosf(yaw) * (f32)(d / 4 * 40);
                             }
                             s_battleTileCars = nw;
                             SETP(WORLD()->tileCars, nw);
