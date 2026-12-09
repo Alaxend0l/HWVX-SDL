@@ -44,6 +44,14 @@
  * the pairs a frame makes grow as N * (N - 1) / 2. */
 #define PORT_CI_MAX 16
 
+/* 3D sound sources (AudioManager.c's `g_sources`, a port Allocate, not a pinned
+ * retail array): retail's 100 covers its 8 cars' three sources each - wind,
+ * engine, rolling - plus items and sequences. A round of PORT_AI_MAX cars
+ * needs 3 per car; past 100 SoundManager_CreateSource answers -1 and CarA.c
+ * writes through it: SoundSource_Set(-1, 8, &sample) stores at g_sources - 40
+ * and dies (the 0.5 flatpak's two battle SIGSEGVs). */
+#define PORT_SOUND_SOURCES (100 + PORT_AI_EXTRA * 3)
+
 /* The weapon trails (Tracer.c's `tracers[]`, which each tracer thing indexes by its
  * `index` field): retail has 32 and no way out when they are all busy - Tracer_FindFree
  * returns 32, Tracer_Init then uses tracers[32] out of bounds, and the next Tracer_Move

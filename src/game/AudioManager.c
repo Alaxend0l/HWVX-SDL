@@ -1,5 +1,6 @@
 #include "common.h"
 #include "World.h"
+#include "Port_BattleAI.h"
 
 /* A 3D sound source (SoundManager_CreateSource): plays its sample on a voice
  * while a listener is within farDist, at full volume within nearDist. */
@@ -50,7 +51,7 @@ _Static_assert(offsetof(SoundSource, playing) == 0x49, "SoundSource.playing");
 _Static_assert(sizeof(SoundSource) == 0x50, "SoundSource size");
 _Static_assert(sizeof(MusicTrack) == 0x28, "MusicTrack size");
 
-#define NUM_SOURCES 100
+#define NUM_SOURCES PORT_SOUND_SOURCES
 
 extern SoundSource *g_sources;  /* NUM_SOURCES */
 extern MusicTrack *g_tracks;    /* 0x20 */
@@ -91,8 +92,8 @@ void SoundManager_Init(void) {
     g_listener[0].right = right;
     g_listener[0].mtx = g_identity;
     g_numListeners = 0;
-    memset(g_sources, 0, 100 * sizeof(SoundSource));
-    for (i = 0; i < 100; i++) {
+    memset(g_sources, 0, NUM_SOURCES * sizeof(SoundSource));
+    for (i = 0; i < NUM_SOURCES; i++) {
         g_sources[i].voice = -1;
         g_sources[i].volume = 0.0f;
     }
@@ -147,8 +148,8 @@ s32 SoundManager_CreateSource(u32 owner) {
     u32 start;
 
     start = g_nextSource;
-    while (g_nextSource >= 100 || g_sources[g_nextSource].looping != 0) {
-        if (++g_nextSource >= 100) {
+    while (g_nextSource >= NUM_SOURCES || g_sources[g_nextSource].looping != 0) {
+        if (++g_nextSource >= NUM_SOURCES) {
             g_nextSource = 0;
         }
         if (g_nextSource == start) {
@@ -457,7 +458,7 @@ void SoundManager_Pause(s32 paused) {
         SetMusicState(1);
     }
     SetSFXState(1);
-    for (i = 0; i < 100; i++) {
+    for (i = 0; i < NUM_SOURCES; i++) {
         g_sources[i].paused = paused;
     }
 }
