@@ -226,8 +226,8 @@ typedef struct GDL {
     u8 pad699FC[0x69A00 - 0x699FC];
     GDLAlphaGroup alphaGroups[0x400];
     GDLRect rects2D[0x400];
-    GDLRect rects[0x20];
-    u8 padA0A80[0xA2B80 - 0xA0A80];
+    GDLRect rects[0x60];   /* port: the health-bar queue: 2 per car on view, the retail 0x20 wraps at 16 cars and the un-cleared count then draws only total%0x20 bars (all but one at 17); grown into the pad below to keep 0xA2B80 */
+    u8 padA0A80[0xA2B80 - 0xA0A80 - 0x40 * sizeof(GDLRect)];
     GDL3DLine lines3D[2000];
     GDLFXLine2D fxLines2D[200];
     u8 padBC800[0xC0040 - 0xBC800];
@@ -467,7 +467,7 @@ void Gfx_AddCorona(Vector4 *pos, u16 tex, GXColor *color, u8 flag, f32 a, f32 b)
 }
 
 GDLRect *Gfx_Add2DRectangleRenderWindow(void) {
-    if (g_pGDL->numRects >= 0x20) {
+    if (g_pGDL->numRects >= 0x60) {   /* port: the widened bar queue */
         g_pGDL->numRects = 0;
     }
     g_pGDL->rects[g_pGDL->numRects].window = g_currentWindow;
