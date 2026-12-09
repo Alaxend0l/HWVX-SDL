@@ -33,6 +33,9 @@ const char *Port_LevelCurrent(const char **path);
 /* HWVX_TESTDRIVE=1 (the editor's test drive): StateManager_GotoState's
  * change; once a race was on, leaving it for the menus quits the game. */
 void Port_LevelStateChanged(int from, int to);
+/* The state last reported there: the StateManager's current id
+ * (STATE_NONE.., -1 before the first transition). */
+int Port_LevelState(void);
 /* ActionVehicleChangeControl: a car's control locked or unlocked (human:
  * the player's); logs when the player can first drive. */
 void Port_LevelControl(int locked, int human);

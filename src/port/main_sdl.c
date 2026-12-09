@@ -685,7 +685,10 @@ static u32 Port_ArenaSize(void) {
 
 static const char *s_convertSource;
 
-int main(int argc, char **argv) {
+/* Boot split out of main() so an embedder (HWVX-Godot's GDExtension host)
+ * can run the game loop between its own frames: hwvx_boot once, hwvx_step
+ * per frame, hwvx_shutdown once. Returns 0 when the game could not start. */
+int hwvx_boot(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);   /* a redirected log flushes per line, so a
                                          * killed or crashed run still leaves it */
     Port_LogToRedirectedStderr();   /* Windows: a pipe given (the editor) gets the log */
@@ -776,13 +779,23 @@ int main(int argc, char **argv) {
     m_ilpreset_803C7620 = 0;
     m_reset = 0;
     g_resetTicks = OSGetTime();
-    while (!g_port.quit) {
-        m_cd_drive_status = DVDGetDriveStatus();
-        if (!Main_Loop()) {
-            break;
-        }
-        shithack = 1;
+    return 1;
+}
+
+/* One iteration of the game's while (!g_port.quit) body: the disc status,
+ * Main_Loop, and the shithack flag it sets. Returns 0 when Main_Loop asks
+ * the loop to end. */
+int hwvx_step(void) {
+    m_cd_drive_status = DVDGetDriveStatus();
+    if (!Main_Loop()) {
+        return 0;
     }
+    shithack = 1;
+    return 1;
+}
+
+/* Undo hwvx_boot: the game's shutdown, the renderer, the window, SDL. */
+void hwvx_shutdown(void) {
     Main_Shutdown();
     Main_Shutdown_NGC();
 
@@ -790,5 +803,14 @@ int main(int argc, char **argv) {
     g_gxr->close();
     SDL_DestroyWindow(g_port.window);
     SDL_Quit();
+}
+
+int main(int argc, char **argv) {
+    if (!hwvx_boot(argc, argv)) {
+        return 1;
+    }
+    while (!g_port.quit && hwvx_step()) {
+    }
+    hwvx_shutdown();
     return 0;
 }
