@@ -41,7 +41,7 @@ void Port_BattleControlMirror(u32 mode) {
         return;
     }
     tc = GETP(world->tileCars);
-    for (k = s_base; k < world->numTileCars; k++) {
+    for (k = 0; k < world->numTileCars; k++) {   /* all tiles: the level's own handles point at the replaced table */
         CarA *car = GETP(tc[k].car);
         Player *player;
         s32 isHuman;
