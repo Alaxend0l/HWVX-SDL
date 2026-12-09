@@ -73,10 +73,11 @@ _Static_assert(sizeof(FrameHeader) == 64 + FRAMES_SLOTS * 32, "FrameHeader layou
 
 /* ---- a tiny portable shared memory wrapper --------------------------------- */
 
-#ifdef __linux__
+#if defined(__linux__) && !defined(__ANDROID__)
 /* Linux: names carry the game's PID, and the ones of games no longer running
  * are removed (once): a game killed before the browser mapped (and unlinked)
- * its memory left it in /dev/shm, taking its room there. */
+ * its memory left it in /dev/shm, taking its room there. (Android has no
+ * shm_unlink, and no data browser: viewer_frames.c's ViewerShm_Create) */
 static void SweepStale(void) {
     static int done;
     DIR *d;
