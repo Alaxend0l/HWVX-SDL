@@ -48,7 +48,7 @@ Order for 1 human + N AI, first wall first.
 | 6 | `CollisionPairCache`, `CollisionTriCache` | 4 each | `CollisionThing.c:7`, `CollisionTriangle.c:5` | LRU eviction, recompute: slowdown only |
 | 7 | `OConvexHullHolder` | 8 | `CollisionThing.c:29` | `OUT OF CONVEX HULLS!!!!`, NULL returns |
 | 8 | per-port result code variables | 4 (+4 online extras) | `include/common.h:440-475`, guards `GameSettings.c:497,514` | past them `GameSettings_PortBadIndex` logs once and the read is 0 / the write ignored |
-| 9 | results-screen rows | 4 per page, 2 pages | `Port_Online.c:1490-1537` | a 9th player has no row |
+| 9 | results-screen rows | 4 per page; offline `ceil(count/4)` pages (`Port_RoundScreen.c`), online still 2 | `Port_Online.c:1490-1537`, `Port_RoundScreen.c` | offline: all 16 page through in turn; a 9th online player still has no row |
 | 10 | `TileCar.port` (u8) | 1-4 human, 5-8 online humans, `0xFF` reserved | `include/World.h:37`, `Port_Online.c:780-794` | a level-data field, no engine cap; keep `0xFF` free |
 
 Spare room without touching a pinned layout:

@@ -3,6 +3,7 @@
 #include "World.h"
 #include "Interface.h"
 #include "Port_Online.h"
+#include "Port_RoundScreen.h"
 #include "Input.h"
 #include "Gfx.h"
 #include "ThingManager.h"
@@ -529,7 +530,8 @@ s32 InterfaceManager_Create(InterfaceHeader *header, Player *owner, void (*callb
             if (GETP(cv->arg)->isVar) {
                 iface->vars[i] = GameSettings_GetCodeVariable(cv->id, iface->vars[GETP(cv->arg)->value]);
             } else {
-                if (!Port_OnlineInterfaceRead(hdr, cv->id, GETP(cv->arg)->value, &iface->vars[i])) {   /* port: online, 5-8 */
+                if (!Port_OnlineInterfaceRead(hdr, cv->id, GETP(cv->arg)->value, &iface->vars[i])   /* port: online, 5-8 */
+                        && !Port_RoundScreenRead(hdr, cv->id, GETP(cv->arg)->value, &iface->vars[i])) {   /* port: the round screen's pages */
                     iface->vars[i] = GameSettings_GetCodeVariable(cv->id, GETP(cv->arg)->value);
                 }
             }
@@ -1508,7 +1510,8 @@ void InterfaceManager_MoveInterface(Interface *iface, f32 dt) {
         }
         for (i = 0; i < iface->numVars; i++) {
             v = &GETP(GETP(GETP(iface->header)->vars)->vars)[i];
-            if (v->update || Port_OnlineInterfacePaging(GETP(iface->header))) {   /* port: online, players 5-8 in turns */
+            if (v->update || Port_OnlineInterfacePaging(GETP(iface->header))
+                    || Port_RoundScreenPaging(GETP(iface->header))) {   /* port: online 5-8, the round screen's pages */
                 switch (v->type) {
                 case 0:
                     break;
@@ -1517,7 +1520,8 @@ void InterfaceManager_MoveInterface(Interface *iface, f32 dt) {
                     if (GETP(cv->arg)->isVar) {
                         iface->vars[i] = GameSettings_GetCodeVariable(cv->id, iface->vars[GETP(cv->arg)->value]);
                     } else {
-                        if (!Port_OnlineInterfaceRead(GETP(iface->header), cv->id, GETP(cv->arg)->value, &iface->vars[i])) {   /* port: online, 5-8 */
+                        if (!Port_OnlineInterfaceRead(GETP(iface->header), cv->id, GETP(cv->arg)->value, &iface->vars[i])   /* port: online, 5-8 */
+                                && !Port_RoundScreenRead(GETP(iface->header), cv->id, GETP(cv->arg)->value, &iface->vars[i])) {   /* port: the round screen's pages */
                             iface->vars[i] = GameSettings_GetCodeVariable(cv->id, GETP(cv->arg)->value);
                         }
                     }
