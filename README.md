@@ -164,6 +164,20 @@ empty; weapons a level sets itself (Gadgets: On) are never filtered. The choice 
 kept in `battle.cfg` beside `graphics.cfg`; online, the host's applies to everyone
 (`src/game/Port_BattleItems.c`, the screens in `Port_Menu.c`).
 
+A Battle now holds 32 cars at once: the Opponents row goes to **31** and the Score
+row's kill target to **99** (`PORT_AI_MAX`, `Port_BattleAI.h` - every extra store is
+appended after the retail pools, which keep their offsets, so the layout asserts
+hold; the world's last AI spawn tile repeats to fill the round's tiles). Each AI
+tile takes a different car, dealt from a shuffled content registry - 33 retail
+cars, 36 on the prototype ISO (`State_ProgressionManager.c`) - and every car, the
+level's own tiles and the repeats alike, follows the level's start-line hold and
+go release (`ActionVehicleChangeControl`, `Port_BattleControl.c`) and stops again
+when the round is over. The round screen pages its four rows through all 32
+players, 3 s a page, as the online summary pages players 5-8
+(`Port_RoundScreen.c`). Over 8 cars the substep budget and the fall guard are
+implied (`src/game/ThingManager.c`, `Port_FallGuard.c`; the ceiling study is
+`docs-pending/battle-car-ceiling.md`).
+
 Saves: there's no memory card on PC, so the GameCube's card screens are
 skipped: the startup card check, the Slot A/B picker (saves always go to the
 save file), the "do not touch" loading/saving notices and the card warnings
@@ -265,8 +279,8 @@ taking the real mouse (`src/port/pad.c`).
 
 The substep budget (off by default: Substep budget on the launcher's Settings
 page, `substeps=on` in `graphics.cfg`, or `HWVX_SUBSTEPS=1`; `=0` turns it off;
-and on by itself in a round with more than 8 cars, which is more than the
-release can put in one arena - its four player slots with its three AI
+and on by itself in a round with more than 8 cars, which is more than a retail
+round has - its four player slots with its three AI
 opponents, or one player with the six AI tiles a Battle world offers) is for
 how the original's frame loop shares its work: a frame is advanced in
 sub-steps, one contact settled per sub-step, and the release caps a frame at

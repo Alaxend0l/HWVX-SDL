@@ -1,5 +1,4 @@
-/* EXPERIMENT, not for a commit: how far the engine's fixed structures take a Battle's
- * car count.
+/* The Battle car cap and the extra stores that size it.
  *
  * The retail game has 4 human ports and at most 4 AI cars (the Battle Options' Opponents
  * row is 1-3, and State_ProgressionManager switches on `0x133 + 1 - humans` of the world's
@@ -8,8 +7,7 @@
  *
  * This header only sizes extra stores appended after the retail pools - the retail pools
  * and their offsets are left alone, so the _Static_asserts that pin the GameCube layout
- * still hold - so the ceiling can be measured with HWVX_START=...,opponents=N and a level
- * file that appends AI starts (tools/level-samples, the `starts` section).
+ * still hold - so the cap is measured with HWVX_START=...,opponents=N.
  *
  * Port-only file.
  */
@@ -19,9 +17,8 @@
 /* The retail counts. */
 #define PORT_AI_RETAIL 4
 
-/* Experiment: how many AI cars the extra stores hold. The pools are sized for this, so
- * raising it and rebuilding shows what breaks next. The feature's cap is 16 cars in all:
- * 1 human + 15 AI; the experiment branch pushes it to 32 (1 + 31) to see what breaks. */
+/* How many AI cars the extra stores hold: the feature's cap is 32 cars in all,
+ * 1 human + 31 AI. */
 #define PORT_AI_MAX 32
 #define PORT_AI_EXTRA (PORT_AI_MAX - PORT_AI_RETAIL)
 

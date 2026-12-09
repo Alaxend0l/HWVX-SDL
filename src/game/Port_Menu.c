@@ -2356,8 +2356,8 @@ static void PatchBattleOptions(InterfaceHeader *h) {
     opponents = FindText(objs, n, "Opponents", 1);
     if (opponents != NONE && opponents + 1 < n) {
         /* the Opponents row: the pack's variable wraps at 3 and its list
-         * names "1".."3"; the round's cars go to PORT_AI_MAX (16), so the
-         * row wraps to 15 and names 0..15 (the list is numeric, as the
+         * names "1".."3"; the round's cars go to PORT_AI_MAX (32), so the
+         * row wraps to 31 and names 0..31 (the list is numeric, as the
          * kill-target lists are; State_ProgressionManager.c repeats the
          * world's AI spawn tile for the extra cars) */
         IfaceText *t = s_battleObjs[opponents + 1].type == IFACE_DEF_TEXT
@@ -2368,7 +2368,7 @@ static void PatchBattleOptions(InterfaceHeader *h) {
                           ? &GETP(avl->vars)[l->var] : NULL;
 
         if (v != NULL && v->type == IFACE_VAR_CONST && v->max == 3 && l->count >= 4 && l->count <= 5) {
-            static char oppStr[PORT_AI_MAX][3];       /* "0".."15" */
+            static char oppStr[PORT_AI_MAX][3];       /* "0".."31" */
             static PTR32(char) oppSlots[PORT_AI_MAX];
             static u32 oppTexts[PORT_AI_MAX];
             u32 j;

@@ -1,9 +1,9 @@
-# How many cars a Battle can hold (experiment notes, not a feature)
+# How many cars a Battle can hold (experiment notes)
 
 Question: the Battle Options' Opponents row stops at 3, so retail runs at most 1 human + 3 AI
 (4 cars) in a battle. How many cars could the engine actually hold at once, with its structures
-as they are? Measured, not guessed: this is a ceiling study, and the feature stays capped at 16
-total however high the ceiling turns out to be.
+as they are? Measured, not guessed: this is a ceiling study; the feature shipped at 16 total
+(1 human + 15 AI) and 0.5 raises the cap to 32 (1 + 31) in the one named constant `PORT_AI_MAX`.
 
 ## What retail does
 
@@ -262,7 +262,7 @@ and one car pinned that way was seen reaching ~1,000 u/s, under the launch scale
 
 ## What it means for the feature
 
-The feature is capped at 16 total (1 human + 15 AI) in one named constant, whatever the ceiling
+The feature is capped at 32 total (1 human + 31 AI) in one named constant, whatever the ceiling
 is; the ceiling only says how much slack there is, and what has to be raised with it: the AI
 player pool, the car thing pool (appended, not in place), `GetActiveCars` and the six caller
 buffers, `g_aCI`, and the per-port result stores for ports above 8.
@@ -292,3 +292,17 @@ measured columns above are the difference. (The first cut of the fix, the **jam 
 sweep, the corner-velocity clamp, the sub-step floor and the post-frame speed clamp those columns
 measure - has since been replaced by the per-car budget, which stops the freeze at its source
 instead of clamping what it invents.)
+
+## As shipped in 0.5
+
+`PORT_AI_MAX` went 16 → 32 and everything appended sizes off it: 28 extra car slots, 56 racks,
+112 tracers, 224 debris, 40 vehicle packs, the Opponents row to 31, the free-port loop and the
+per-port result stores. A 1 + 31 round spawns 32 distinct shuffled cars, ends (32 players, winner
+port 20), and pages the results in 8 - the layout asserts and the frame-identical tests hold. One
+more wall showed up only at 17+ cars: `Gfx_Add2DRectangleRenderWindow`'s `rects[0x20]` queue is
+used solely by the two rects of each car's health bar, its own wrap its only reset, so the never
+cleared count ends at `total % 0x20` (2 at 17: all but one bar vanish) - the queue grew to
+`0x60`, eating 0x40 of the pad after it and keeping `0xA2B80` (`Gfx_DisplayList.c`). Still
+unproven at 32: `g_aCI`'s 16 pair slots against 496 possible pairs a frame, frame pacing under
+the `12 × 32` substep budget, and multi-round matches with respawn churn. Glitchy behaviour - a
+respawn `FAILED:` frame here and there - is expected at this density.
