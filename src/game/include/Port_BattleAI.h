@@ -21,8 +21,8 @@
 
 /* Experiment: how many AI cars the extra stores hold. The pools are sized for this, so
  * raising it and rebuilding shows what breaks next. The feature's cap is 16 cars in all:
- * 1 human + 15 AI. */
-#define PORT_AI_MAX 16
+ * 1 human + 15 AI; the experiment branch pushes it to 32 (1 + 31) to see what breaks. */
+#define PORT_AI_MAX 32
 #define PORT_AI_EXTRA (PORT_AI_MAX - PORT_AI_RETAIL)
 
 /* Thing slots the extras need next to the retail pools: a car's wildcard rack (retail 16
