@@ -837,52 +837,69 @@ s32 LoadWorldProcess(char *world, s8 loaded)
                              * heap copy and `vehicle` is a global car number
                              * (the world's vehiclePackList is the registry's
                              * carsPack, whose count a prototype ISO raises
-                             * past the retail 0x21), so each takes the lowest
+                             * past the retail 0x21), so each takes a random
                              * number the human picks (0xCB) and no earlier
-                             * tile has — nothing repeats unless the round's
-                             * cars outnumber the registry's packs (16 < 33
-                             * retail, < 36 on the prototype). The s_battleCarUsed
-                             * reserve also keeps the load path's miss fallback
-                             * off these ids. */
-                            for (k = 0; k < 4; k++) {
-                                id = GameSettings_GetCodeVariable(0xCB, k + 1);
-                                if (id >= 0 && id < (s32)sizeof(used)) {
-                                    used[id] = 1;
+                             * tile has — the candidate list is shuffled once
+                             * per load, the retail's count-up from a random
+                             * offset but without repeats, and nothing repeats
+                             * unless the round's cars outnumber the registry's
+                             * packs (16 < 33 retail, < 36 on the prototype).
+                             * The s_battleCarUsed reserve also keeps the load
+                             * path's miss fallback off these ids. */
+                            {
+                                s32 cand[PORT_CONTENT_ID_MAX + 1];
+                                s32 cursor = 0;
+
+                                for (id = 0; id < count; id++) {
+                                    cand[id] = id;
                                 }
-                            }
-                            for (k = n; k < (u32)total; k++) {
-                                d = (s32)(k - n);
-                                nw[k] = tc[last];
-                                nw[k].car.h = 0;
-                                /* mode stays the tile's own: the spawn loop ends
-                                 * every tile with ActionVehicleChangeMode(car->mode),
-                                 * whose case 0 means "despawn" (Action.c) — zeroing
-                                 * it here created each copy and released it again
-                                 * before the round began */
-                                /* distinct spawn ports, as an appended level's
-                                 * starts have (the world's own AI tiles share
-                                 * port 6, but a round of 16 keys its per-port
-                                 * state, 0x193 and friends, by it) */
-                                nw[k].port = (u8)(7 + d);
-                                /* and fan the one tile's point out across it,
-                                 * four side by side and each row of four
-                                 * ahead of the last */
-                                nw[k].pos.x = tc[last].pos.x - SDL_cosf(yaw) * (f32)((d % 4) * 24 - 36)
-                                              + SDL_sinf(yaw) * (f32)(d / 4 * 40);
-                                nw[k].pos.z = tc[last].pos.z + SDL_sinf(yaw) * (f32)((d % 4) * 24 - 36)
-                                              + SDL_cosf(yaw) * (f32)(d / 4 * 40);
-                            }
-                            for (k = 0; k < (u32)total; k++) {
-                                if (nw[k].port <= 4) {
-                                    continue;   /* a human tile: the pick owns its id */
+                                for (id = count - 1; id > 0; id--) {
+                                    s32 j = RandomNumberGenerator_GetRandomInteger(0, (s32)id);
+                                    s32 t = cand[id];
+                                    cand[id] = cand[j];
+                                    cand[j] = t;
                                 }
-                                for (id = 0; id < count && used[id]; id++) {
-                                    ;
+                                for (k = 0; k < 4; k++) {
+                                    id = GameSettings_GetCodeVariable(0xCB, k + 1);
+                                    if (id >= 0 && id < (s32)sizeof(used)) {
+                                        used[id] = 1;
+                                    }
                                 }
-                                if (id < count) {
-                                    used[id] = 1;
-                                    s_battleCarUsed[id] = 1;
-                                    nw[k].vehicle = (u32)id;
+                                for (k = n; k < (u32)total; k++) {
+                                    d = (s32)(k - n);
+                                    nw[k] = tc[last];
+                                    nw[k].car.h = 0;
+                                    /* mode stays the tile's own: the spawn loop ends
+                                     * every tile with ActionVehicleChangeMode(car->mode),
+                                     * whose case 0 means "despawn" (Action.c) — zeroing
+                                     * it here created each copy and released it again
+                                     * before the round began */
+                                    /* distinct spawn ports, as an appended level's
+                                     * starts have (the world's own AI tiles share
+                                     * port 6, but a round of 16 keys its per-port
+                                     * state, 0x193 and friends, by it) */
+                                    nw[k].port = (u8)(7 + d);
+                                    /* and fan the one tile's point out across it,
+                                     * four side by side and each row of four
+                                     * ahead of the last */
+                                    nw[k].pos.x = tc[last].pos.x - SDL_cosf(yaw) * (f32)((d % 4) * 24 - 36)
+                                                  + SDL_sinf(yaw) * (f32)(d / 4 * 40);
+                                    nw[k].pos.z = tc[last].pos.z + SDL_sinf(yaw) * (f32)((d % 4) * 24 - 36)
+                                                  + SDL_cosf(yaw) * (f32)(d / 4 * 40);
+                                }
+                                for (k = 0; k < (u32)total; k++) {
+                                    if (nw[k].port <= 4) {
+                                        continue;   /* a human tile: the pick owns its id */
+                                    }
+                                    while (cursor < count && used[cand[cursor]]) {
+                                        cursor++;
+                                    }
+                                    if (cursor < count) {
+                                        id = cand[cursor++];
+                                        used[id] = 1;
+                                        s_battleCarUsed[id] = 1;
+                                        nw[k].vehicle = (u32)id;
+                                    }
                                 }
                             }
                             s_battleTileCars = nw;
