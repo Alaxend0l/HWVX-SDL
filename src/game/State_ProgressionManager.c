@@ -7,6 +7,7 @@
 #include "Port_Level.h"
 #include "Port_World.h"
 #include "Port_BattleAI.h"
+#include "Port_BattleControl.h"   /* the extra tiles follow the level's control actions */
 #include "World.h"
 
 /* The world's tile car array on the heap, when the round's Opponents count
@@ -495,6 +496,7 @@ s32 LoadWorldProcess(char *world, s8 loaded)
             FileStreaming_InitializeAllQuads();
             iterationNum = 0;
             SDL_memset(s_battleCarUsed, 0, sizeof(s_battleCarUsed));
+            Port_BattleControlSetBase(0);   /* no battle copy this load: the mirror stays off */
             totalQuads = 0;
             pPlayer1Car = NULL;
             for (i = 0; i < WORLD()->numTileCars; i++)
@@ -905,6 +907,7 @@ s32 LoadWorldProcess(char *world, s8 loaded)
                             s_battleTileCars = nw;
                             SETP(WORLD()->tileCars, nw);
                             WORLD()->numTileCars = (u32)total;
+                            Port_BattleControlSetBase(n);   /* the level's own tiles: the copies follow its control actions */
                             Port_Log("progression: %d tile cars: %d AI spawns for %d opponents",
                                      (int)total, (int)ai + (int)(total - (s32)n), (int)want);
                         }
