@@ -48,6 +48,20 @@
  * - Mouse steering (graphics.cfg "mousesteer=on|off", default off, a row on
  *   the launcher's Settings page; HWVX_MOUSESTEER=1 or 0 overrides): the PC
  *   release's mouse controls in races (pad.c, Port_Keyboard.c).
+ * - Substep budget (graphics.cfg "substeps=on|off", default off, a row on the launcher's Settings
+ *   page; HWVX_SUBSTEPS=1 or 0 overrides, and a round with more than PORT_PHYSICS_GUARD_CARS cars
+ *   implies it whatever the row says): the release moves the world in substeps, one contact per
+ *   substep, and caps a frame at 102 across every thing - one car wedged out of bounds spends
+ *   them and freezes every other car for the rest of the frame. On, each thing gets its own 12
+ *   and the frame's cap becomes 12 times the things that move (game/ThingManager.c,
+ *   Port_SubstepBudgetOn; HWVX-SDL/docs-pending/battle-car-ceiling.md measured the freeze).
+ * - Fall guard (graphics.cfg "fallfix=on|off", default off, a row on the launcher's Settings
+ *   page; HWVX_FALLFIX=1 or 0 overrides, and the same car-count rule as the substep budget): on, a
+ *   car that has left the world - below its terrain
+ *   or 10,000 units out - is put back on its start tile. The release recovers such a car only
+ *   where the level's data has a kill plane, a Teleporter with flag bit 4; worlds from
+ *   Underworld to five of the Battle arenas have none, and there the car falls for the rest of
+ *   the round (game/Port_FallGuard.c, Port_FallFixOn).
  * - Draw distance (graphics.cfg "drawdist=normal|far|all", default normal, a
  *   row on the launcher's Settings page; HWVX_DRAWDIST overrides): Far also
  *   draws the quadrants two steps from each camera's, All every quadrant,
@@ -276,6 +290,60 @@ int Port_SplitScreenCoarseLOD(void) {
     return gc >= 0 ? gc : g_port.splitLodGC;
 }
 
+/* How many cars the round that is running has: the game says it as it starts the round
+ * (State_GamePlay.c). Above PORT_PHYSICS_GUARD_CARS the two guards below are on whatever the
+ * Settings row says, because that many cars in one arena is past what the release can put there
+ * and its own physics does not hold up - port.h, and docs-pending/battle-car-ceiling.md for the
+ * measurement of what it does instead. */
+static u32 s_roundCars;
+
+void Port_SetRoundCars(u32 cars) {
+    s_roundCars = cars;
+}
+
+u32 Port_RoundCars(void) {
+    return s_roundCars;
+}
+
+static int PhysicsGuardsImplied(void) {
+    return s_roundCars > PORT_PHYSICS_GUARD_CARS;
+}
+
+int Port_PhysicsGuardsImplied(void) {
+    return PhysicsGuardsImplied();
+}
+
+/* The per-car substep budget (graphics.cfg "substeps=on|off" and the launcher's Settings;
+ * HWVX_SUBSTEPS=1|0 wins over the row and over the car count, for one run): on, each thing settles
+ * its own 12 contacts a frame instead of every thing sharing the release's 102 - see
+ * Port_SubstepBudgetOn in port.h and docs-pending/battle-car-ceiling.md for the freeze it fixes.
+ * Read once a round: the collision code must not change part way through a race. */
+int Port_SubstepBudgetOn(void) {
+    static int env = -2;
+
+    if (env == -2) {
+        const char *e = SDL_getenv("HWVX_SUBSTEPS");
+
+        env = e != NULL ? SDL_atoi(e) != 0 : -1;
+    }
+    return env >= 0 ? env : (g_port.substepBudget || PhysicsGuardsImplied());
+}
+
+/* The out-of-world guard (graphics.cfg "fallfix=on|off" and the launcher's Settings, and the same
+ * car-count rule; HWVX_FALLFIX=1|0 wins over both, for one run): on, a car that has left the
+ * world is put back on its start tile - game/Port_FallGuard.c does it, and Port_FallGuard.h says
+ * why the release cannot. Read each frame: it is a per-frame test, not physics state. */
+int Port_FallFixOn(void) {
+    static int env = -2;
+
+    if (env == -2) {
+        const char *e = SDL_getenv("HWVX_FALLFIX");
+
+        env = e != NULL ? SDL_atoi(e) != 0 : -1;
+    }
+    return env >= 0 ? env : (g_port.fallFix || PhysicsGuardsImplied());
+}
+
 static const char *const s_drawDistNames[3] = { "normal", "far", "all" };
 
 static int DrawDistByName(const char *name) {
@@ -410,6 +478,14 @@ void Port_GfxLoadConfig(int haveSize, int haveFullscreen, int haveVSync, int hav
             g_port.mouseSteer = 1;
         } else if (SDL_strcmp(line, "mousesteer=off") == 0) {
             g_port.mouseSteer = 0;
+        } else if (SDL_strcmp(line, "substeps=on") == 0) {
+            g_port.substepBudget = 1;
+        } else if (SDL_strcmp(line, "substeps=off") == 0) {
+            g_port.substepBudget = 0;
+        } else if (SDL_strcmp(line, "fallfix=on") == 0) {
+            g_port.fallFix = 1;
+        } else if (SDL_strcmp(line, "fallfix=off") == 0) {
+            g_port.fallFix = 0;
         } else if (SDL_strncmp(line, "drawdist=", 9) == 0 && DrawDistByName(line + 9) >= 0) {
             g_port.drawDist = DrawDistByName(line + 9);
         } else if (SDL_strcmp(line, "stereo=pc") == 0) {
@@ -445,7 +521,7 @@ void Port_GfxLoadConfig(int haveSize, int haveFullscreen, int haveVSync, int hav
 }
 
 static void SaveConfig(int w, int h, int full) {
-    char *path = ConfigPath(), buf[448];
+    char *path = ConfigPath(), buf[480];
     int n;
 
     if (path == NULL) {
@@ -455,12 +531,15 @@ static void SaveConfig(int w, int h, int full) {
     n = w > 0 && h > 0 ? SDL_snprintf(buf, sizeof(buf), "resolution=%dx%d\n", w, h) : 0;
     n += SDL_snprintf(buf + n, sizeof(buf) - (size_t)n,
                      "fullscreen=%d\nvsync=%d\nfps=%d\ngamma=%d\nfov=%d\npctextures=%s\n"
-                     "mainmenu=%s\nsplitlod=%s\nmovies=%s\nmousesteer=%s\ndrawdist=%s\nstereo=%s\nrenderer=%s\n"
+                     "mainmenu=%s\nsplitlod=%s\nmovies=%s\nmousesteer=%s\nsubsteps=%s\nfallfix=%s\n"
+                     "drawdist=%s\nstereo=%s\nrenderer=%s\n"
                      "resscale=%s\nresfilter=%s\nprompts=%s\n",
                      full, g_port.vsync, g_port.maxFps, g_port.gamma, g_port.fov,
                      g_port.pcTexturesPC ? "pc" : "gc", g_port.originalMainMenu ? "original" : "port",
                      g_port.splitLodGC ? "gc" : "full", g_port.moviesOff ? "off" : "on",
                      g_port.mouseSteer ? "on" : "off",
+                     g_port.substepBudget ? "on" : "off",
+                     g_port.fallFix ? "on" : "off",
                      s_drawDistNames[g_port.drawDist >= 0 && g_port.drawDist < 3 ? g_port.drawDist : 0],
                      g_port.pcPan ? "pc" : "gc",
                      Port_RendererName(g_port.renderer) != NULL ? Port_RendererName(g_port.renderer) : "auto",

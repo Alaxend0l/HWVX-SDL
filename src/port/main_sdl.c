@@ -686,6 +686,8 @@ static u32 Port_ArenaSize(void) {
 static const char *s_convertSource;
 
 int main(int argc, char **argv) {
+    setvbuf(stdout, NULL, _IOLBF, 0);   /* a redirected log flushes per line, so a
+                                         * killed or crashed run still leaves it */
     Port_LogToRedirectedStderr();   /* Windows: a pipe given (the editor) gets the log */
     ParseArgs(argc, argv);
     if (g_port.convertDir != NULL || (s_mixRecipe != NULL && (s_mixBuild || s_mixScan))) {

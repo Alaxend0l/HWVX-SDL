@@ -42,7 +42,8 @@
  * through gfx_settings.c, in sections under a row of sub-tabs: Display
  * (windowed or fullscreen, the renderer, PC textures, draw distance, split screen,
  * resolution scale), Audio
- * (stereo, movies), Controls (mouse steering, button prompts), Game (main menu); a row cycles
+ * (stereo, movies), Controls (mouse steering, button prompts), Game (main menu, the substep
+ * budget, the fall guard); a row cycles
  * through its choices, any number of them), Credits (the project, its licence, and the
  * libraries and art it ships with theirs; FFmpeg's line says whether bink.c found it: a
  * list longer than the page, scrolled by up/down, the d-pad or stick, and the wheel,
@@ -467,7 +468,7 @@ enum {
     SET_RESSCALE,                                           /* Display */
     SET_STEREO, SET_MOVIES,                                 /* Audio */
     SET_MOUSESTEER, SET_PROMPTS,                            /* Controls */
-    SET_MAINMENU,                                           /* Game */
+    SET_MAINMENU, SET_SUBSTEPS, SET_FALLFIX,                /* Game */
     SET_COUNT
 };
 
@@ -500,6 +501,10 @@ static const struct {
       "HWVX_PROMPTS", { "Auto", "Original", "Xbox", "PlayStation", "Switch", "Keyboard" } },
     { SEC_GAME, "Main menu", "The port adds Quit Game and Multi-Player; original is the release's.",
       "HWVX_ORIGINAL_MAINMENU", { "With the port's rows", "Original" } },
+    { SEC_GAME, "Substep budget", "One wedged car freezing every car in the frame: each car gets its own share; on above 8 cars.",
+      "HWVX_SUBSTEPS", { "Shared (release)", "Per car" } },
+    { SEC_GAME, "Fall guard", "A car that leaves the world comes back to its tile; on above 8 cars.",
+      "HWVX_FALLFIX", { "Off", "On" } },
 };
 
 /* The Renderer row's choices: Auto, then the renderers this machine can start
@@ -569,6 +574,8 @@ static int *SettingVar(int i) {
     case SET_MAINMENU: return &g_port.originalMainMenu;
     case SET_SPLITLOD: return &g_port.splitLodGC;
     case SET_MOUSESTEER: return &g_port.mouseSteer;
+    case SET_SUBSTEPS: return &g_port.substepBudget;
+    case SET_FALLFIX: return &g_port.fallFix;
     case SET_PROMPTS: return &g_port.prompts;
     case SET_DRAWDIST: return &g_port.drawDist;
     case SET_STEREO: return &g_port.pcPan;

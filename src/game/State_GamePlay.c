@@ -20,6 +20,10 @@ void ExitStateGamePlay(s32 arg0) {
 }
 
 
+/* EXPERIMENT: one log per round when the round decides it is over, so a test run can end
+ * with the battle instead of running out a clock. */
+static u8 s_roundOverLogged;
+
 extern u8 g_pauseState[];  /* typed per function below */
 
 s32 StateGamePlay_Init(void) {
@@ -52,6 +56,7 @@ s32 StateGamePlay_Init(void) {
     g_gamePlayCallback = 0;
     g_DemoModeCurrentPlayer = 0;
     g_bExitStateGamePlay = 0;
+    s_roundOverLogged = 0;   /* EXPERIMENT */
     Port_OnlineLevelLoading();   /* port: online session (Port_Online.c) */
     Geometry_Init(1);
     PlayerManager_Create();
@@ -101,6 +106,8 @@ s32 StateGamePlay_Init(void) {
         TileCar *car;
         Player *player;
 
+        s32 spawnedHumans = 0, spawnedAI = 0;   /* what the tiles gave us: the round's cars */
+
         i = 0;
         while ((car = World_GetTileCar(i)) != NULL) {
             /* port: online, ports 5-8 too (Port_OnlineTilePort); offline the tile's */
@@ -146,6 +153,7 @@ s32 StateGamePlay_Init(void) {
                         Port_OnlineSetupPlayer(player);
                         humanUsed[port - 1] = !Port_OnlineIsRemote(player);
                         SETP(car->car, ThingManager_DARYL_CreateThing(9, &params));
+                        spawnedHumans += GETP(car->car) != NULL;   /* EXPERIMENT */
                         Player_SetThing(player, GETP(car->car));
                         SETP(GETP(car->car)->base.trigger, car);
                         SETP(player->tileCar, car);
@@ -216,6 +224,7 @@ s32 StateGamePlay_Init(void) {
                     desc.farSq = car->farDist * car->farDist;
                     aiPlayer = PlayerManager_NewAIPlayer(&desc);
                     if (aiPlayer == NULL) {
+                        Port_Log("gameplay: no free AI car player: the tile's car is left out");   /* EXPERIMENT */
                         i++;
                         continue;
                     }
@@ -223,6 +232,7 @@ s32 StateGamePlay_Init(void) {
                     sprintf(name, "AI %d", countAI++);
                     Player_SetName(aiPlayer, -1, name);
                     SETP(car->car, ThingManager_DARYL_CreateThing(9, &params));
+                    spawnedAI += GETP(car->car) != NULL;   /* EXPERIMENT */
                     Player_SetThing(aiPlayer, GETP(car->car));
                     SETP(GETP(car->car)->base.trigger, car);
                     SETP(aiPlayer->tileCar, car);
@@ -240,6 +250,12 @@ s32 StateGamePlay_Init(void) {
             }
             i++;
         }
+        /* The round's car count: what the physics guards' own rule looks at (port.h's
+         * PORT_PHYSICS_GUARD_CARS), and what the physics log line below reports. */
+        Port_SetRoundCars((u32)(spawnedHumans + spawnedAI));
+        /* EXPERIMENT (Port_BattleAI.h): how many cars the tiles really gave us. */
+        Port_Log("gameplay: %d human cars, %d AI cars spawned of %d tile cars",
+                 (int)spawnedHumans, (int)spawnedAI, (int)i);
     }
     {
         u32 j;
@@ -664,6 +680,10 @@ s32 StateGamePlay_Heartbeat(void) {
     }
     ShowStats_EndScene();
     if (g_bExitStateGamePlay && !IsLoadingThreadRunning()) {
+        if (!s_roundOverLogged) {   /* EXPERIMENT */
+            s_roundOverLogged = 1;
+            Port_Log("gameplay: the round is over: leaving for state %d", (int)g_targetGameState);
+        }
         StateManager_QueueChange(g_targetGameState);
     }
     switch (g_gamePlayCallback) {

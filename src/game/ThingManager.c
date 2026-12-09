@@ -6,6 +6,8 @@
 #include "World.h"
 #include "ThingManager.h"
 #include "Port_World.h"
+#include "Port_FallGuard.h"      /* the out-of-world guard (the launcher's Settings) */
+#include "Port_BattleAI.h"     /* EXPERIMENT: the extra thing slots */
 
 extern u8 g_aSharedSlaveHolder[0x200];
 #define SHARED_SLAVE_HOLDERS ((SharedSlaveHolder *)g_aSharedSlaveHolder)
@@ -422,10 +424,31 @@ void ThingManagerList_InitAllSlavesNow(ThingList *list, void *slaves, u8 player)
     }
 }
 
+/* EXPERIMENT (Port_BattleAI.h): thing slots past the retail pools, for a battle with more
+ * cars than the pools hold: same slot sizes, put on the same free lists, the pools' own
+ * offsets untouched. */
+static THING_SLOT(0x5A0) s_portCars[PORT_THING_EXTRA_CARS] __attribute__((aligned(16)));
+static THING_SLOT(0x480) s_portRacks[PORT_THING_EXTRA_RACKS] __attribute__((aligned(16)));
+static THING_SLOT(0x110) s_portTracers[PORT_THING_EXTRA_TRACERS] __attribute__((aligned(16)));
+static THING_SLOT(0x100) s_portDebris[PORT_THING_EXTRA_DEBRIS] __attribute__((aligned(16)));
+
 /* Puts every pool slot of a type on its free list. */
 #define THINGPOOL_INIT(pool, count, vt, t)                                      \
     for (i = 0; i < (count); i++) {                                             \
         thing = &THING_POOLS->pool[i].thing;                                    \
+        SETP(thing->vtable, (vt));                                              \
+        SETP(thing->slaves, NULL);                                              \
+        thing->flags |= THING_FLAG_FREE;                                        \
+        SETP(thing->prev, NULL);                                                \
+        SETP(thing->next, NULL);                                                \
+        thing->type = (t);                                                      \
+        ThingManagerList_Append(&g_thingManager_DARYL.freeList[thing->type], thing); \
+    }
+
+/* The same for the port's extra slots. */
+#define THINGEXTRA_INIT(pool, count, vt, t)                                     \
+    for (i = 0; i < (count); i++) {                                             \
+        thing = &(pool)[i].thing;                                               \
         SETP(thing->vtable, (vt));                                              \
         SETP(thing->slaves, NULL);                                              \
         thing->flags |= THING_FLAG_FREE;                                        \
@@ -489,6 +512,11 @@ void ThingManager_DARYL_CreateMain(void) {
     THINGPOOL_INIT(motions, 56, g_motionVTable, THING_TYPE_MOTION);
     THINGPOOL_INIT(soundSeqs, 128, g_soundSeqVTable, THING_TYPE_SOUND_SEQ);
     THINGPOOL_INIT(radarBlips, 64, g_radarBlipVTable, THING_TYPE_RADAR_BLIP);
+    /* EXPERIMENT (Port_BattleAI.h): the extra slots, after the pools'. */
+    THINGEXTRA_INIT(s_portCars, PORT_THING_EXTRA_CARS, g_carAVTable, THING_TYPE_CAR);
+    THINGEXTRA_INIT(s_portRacks, PORT_THING_EXTRA_RACKS, g_wildCardRackVTable, THING_TYPE_WILDCARD_RACK);
+    THINGEXTRA_INIT(s_portTracers, PORT_THING_EXTRA_TRACERS, g_tracerVTable, THING_TYPE_TRACER);
+    THINGEXTRA_INIT(s_portDebris, PORT_THING_EXTRA_DEBRIS, g_debrisVTable, THING_TYPE_DEBRIS);
 }
 
 #undef THINGPOOL_INIT
@@ -571,13 +599,15 @@ typedef struct MovePhys {
 #define VFN_GET_INV_INERTIA(t, out) THING_VFN(t, THING_V_GET_INV_INERTIA_TENSOR, void (*)(Thing *, Vector4 *))(t, out)
 
 /* Pairs of things already pushed apart this frame (collision impulses are
- * not applied twice). */
-extern CollisionInfo g_aCI[8];
+ * not applied twice). EXPERIMENT (Port_BattleAI.h): 16, the retail array holds that many
+ * (g_aCI[1280] in data_gen.c, twice the original size); 8 is reached by 4 cars shoving
+ * each other, and every car more makes more pairs per frame. */
+extern CollisionInfo g_aCI[PORT_CI_MAX];
 
 static inline u32 CI_Find(Thing *a, Thing *b) {
     s32 i;
 
-    for (i = 0; i < 8; i++) {
+    for (i = 0; i < PORT_CI_MAX; i++) {
         if ((P(Thing, g_aCI[i].thingA) == a && P(Thing, g_aCI[i].thingB) == b) || (P(Thing, g_aCI[i].thingB) == a && P(Thing, g_aCI[i].thingA) == b)) {
             return TRUE;
         }
@@ -585,17 +615,43 @@ static inline u32 CI_Find(Thing *a, Thing *b) {
     return FALSE;
 }
 
+/* EXPERIMENT (Port_BattleAI.h): the substep loop's cost, and its jam. A frame that runs the
+ * 102 substeps out is a frame where things are wedged in each other or in the level - the
+ * atom blaster launch (docs-pending/atom-blaster-oob-jam.md) is one car doing it; a battle
+ * with more cars is many. Counted per round, logged as it goes. */
+static u32 s_substepFrames;
+static u32 s_substepsTotal;
+static u32 s_maxIters;
+static u32 s_jamFrames;
+static u32 s_ciDropped;
+static u32 s_launches;
+
+/* The per-car substep budget (the launcher's Settings, Port_SubstepBudgetOn): the contacts a
+ * thing may settle in one frame. The release shares one cap of 102 across the whole world, so
+ * one car wedged out of bounds spends the frame's 102 on its own zero-time contacts and every
+ * other car loses the rest of the frame (docs-pending/battle-car-ceiling.md). 12 is the same
+ * share the release's 102 gives each of its 8 cars; on, each thing gets its own 12 and the
+ * frame's shared cap grows to 12 times the things that move, so a wedged car costs only its
+ * own time. */
+#define SUBSTEPS_PER_CAR 12
+
 static inline void CI_Add(Thing *a, Thing *b) {
     s32 i;
 
-    for (i = 0; i < 8; i++) {
+    for (i = 0; i < PORT_CI_MAX; i++) {
         if (P(Thing, g_aCI[i].thingA) == NULL) {
             g_aCI[i].thingA = HND(a);
             g_aCI[i].thingB = HND(b);
             return;
         }
     }
-    Dprintf("out of CI slots\n");
+    /* EXPERIMENT: the pair is not remembered, so the two things can be pushed together
+     * again in the same frame. This is what runs past the frame's substeps. */
+    if (!s_ciDropped) {
+        Port_Log("physics: out of the %d collision pairs in a frame: things push together "
+                 "again and again", (int)PORT_CI_MAX);
+    }
+    s_ciDropped++;
 }
 
 /* Moves the things for a frame. PreMove on each; then the dynamic things are
@@ -639,6 +695,8 @@ void ThingManager_MoveThings_DARYL_SUBTICK(void)
     u32 k;
     u32 gridFlags;
     u32 stuck;
+    int budget;                 /* the per-car budget (Port_SubstepBudgetOn), read once per frame */
+    u32 iterMax;                /* the frame's shared cap: the release's 102, or the budget times the movers */
     u32 iters;
     f32 elapsed;
     f32 dtStep;
@@ -651,6 +709,7 @@ void ThingManager_MoveThings_DARYL_SUBTICK(void)
 #define HIT_SURFACE P(MovePhys, hit.material)
 
     stuck = 0;
+    budget = Port_SubstepBudgetOn();
     iters = 0;
     elapsed = 0.0f;
     numMoved = 0;
@@ -662,6 +721,7 @@ void ThingManager_MoveThings_DARYL_SUBTICK(void)
             THING_VFN(thing, THING_V_PRE_MOVE, void (*)(Thing *))(thing);
         }
         thing->flags &= ~0x1A040;
+        thing->substeps = 0;   /* the per-car budget: each thing's share of the frame, counted anew */
         if (thing->collisionType == THING_COLLIDE_NONE) {
             continue;
         }
@@ -675,6 +735,12 @@ void ThingManager_MoveThings_DARYL_SUBTICK(void)
         Thing_DynamicGridMove(thing, g_fDeltaTimeSec);
     }
 
+    /* The release's own cap: 102 contacts for the whole frame. With the per-car budget the
+     * cap is instead the budget times the things that move: every substep settles a contact
+     * for some thing under its cap, and a thing out of its cap stops offering contacts, so
+     * the loop ends on its own. */
+    iterMax = budget ? SUBSTEPS_PER_CAR * (u32)numMoved : 100;
+
     do {
         hit.thingA = 0;
         hit.thingB = 0;
@@ -687,6 +753,9 @@ void ThingManager_MoveThings_DARYL_SUBTICK(void)
             t->flags |= THING_FLAG_IN_COLLISION_PASS;
             if (t->flags & 0x40) {
                 continue;
+            }
+            if (budget && t->substeps >= SUBSTEPS_PER_CAR) {
+                continue;   /* the per-car budget: this thing has settled its share of the frame */
             }
             if (t->flags & THING_FLAG_RELEASED) {
                 continue;
@@ -883,6 +952,10 @@ void ThingManager_MoveThings_DARYL_SUBTICK(void)
 
         if (HIT_A != NULL) {
             /* the impulse along the normal between A and B (or the surface) */
+            HIT_A->substeps++;
+            if (HIT_B != NULL) {
+                HIT_B->substeps++;
+            }
             f32 vA = PSVECDotProduct(&hit.normal, &HIT_A->vel);
             f32 vB = 0.0f;
             f32 invMassA = 0.0f;
@@ -1095,12 +1168,63 @@ void ThingManager_MoveThings_DARYL_SUBTICK(void)
             THING_VFN(t, THING_V_DYNAMIC_ROTATION, void (*)(Thing *, f32))(t, dt);
             t->flags &= ~THING_FLAG_IN_COLLISION_PASS;
         }
-        if (dt < 0.00001f && iters > 100) {
+        if (dt < 0.00001f && iters > iterMax) {
             elapsed = g_fDeltaTimeSec;
         }
         elapsed += dt;
         iters++;
     } while (elapsed < g_fDeltaTimeSec);
+
+    /* EXPERIMENT (Port_BattleAI.h): what the frame's substeps cost. */
+    s_substepFrames++;
+    s_substepsTotal += iters;
+    if (iters > (s32)s_maxIters) {
+        s_maxIters = (u32)iters;
+    }
+    if (iters > iterMax) {
+        s_jamFrames++;
+    }
+    if ((s_substepFrames % 300) == 0) {
+        char falls[48] = "", why[64] = "";
+
+        if (Port_FallFixOn()) {
+            snprintf(falls, sizeof(falls), ", the fall guard has put %u cars back",
+                     (unsigned)Port_FallGuard_Rescues());
+        }
+        if (Port_PhysicsGuardsImplied() && (budget || Port_FallFixOn())) {
+            snprintf(why, sizeof(why), ", both implied by the round's %u cars",
+                     (unsigned)Port_RoundCars());
+        }
+        Port_Log("physics: %u frames, %u substeps (avg %.1f, worst %u), %u frames ran their %u "
+                 "out, %u car pairs dropped for want of a slot%s%s%s",
+                 (unsigned)s_substepFrames, (unsigned)s_substepsTotal,
+                 (double)s_substepsTotal / (double)s_substepFrames, (unsigned)s_maxIters,
+                 (unsigned)s_jamFrames, (unsigned)iterMax, (unsigned)s_ciDropped,
+                 budget ? ", each car on its own 12-substep budget" : "", why, falls);
+    }
+    /* EXPERIMENT (Port_BattleAI.h): the other half of the jam - the launch it ends in
+     * (docs-pending/atom-blaster-oob-jam.md): the escape pass integrates whatever the
+     * frame invented, so a car leaves the level at thousands of units/s or under the floor.
+     * With many cars in one arena this stops being rare. */
+    for (t = GETP(g_thingManager_DARYL.activeList); t != NULL; t = GETP(t->next)) {
+        f32 sp2;
+
+        if ((u8 *)GETP(t->vtable) != g_carAVTable) {
+            continue;
+        }
+        sp2 = PSVECDotProduct(&t->vel, &t->vel);
+        if (sp2 > 1000000.0f || t->pos.y < -100.0f || t->pos.y > 500.0f) {
+            if (s_launches < 8) {
+                Port_Log("physics: a car at %.0f %.0f %.0f is moving at %.0f: off the level",
+                         (double)t->pos.x, (double)t->pos.y, (double)t->pos.z,
+                         (double)sqrtf(sp2));
+            }
+            s_launches++;
+        }
+    }
+    /* The out-of-world guard (the launcher's Settings, Port_FallFixOn): the frame's cars that
+     * have left the world go back to their tiles here, before the grid takes their positions. */
+    Port_FallGuard_Sweep();
 
 #undef HIT_A
 #undef HIT_B
@@ -1181,6 +1305,14 @@ static inline Thing *ThingManager_Alloc(s32 type) {
     Thing *thing = GETP(g_thingManager_DARYL.freeList[type]);
 
     if (thing == NULL) {
+        /* EXPERIMENT (Port_BattleAI.h): say which pool ran out: a thing that is not there
+         * is usually only noticed later, as a car that never appears or a crash. */
+        static u8 s_full[THING_NUM_TYPES];
+
+        if (type >= 0 && type < THING_NUM_TYPES && !s_full[type]) {
+            s_full[type] = 1;
+            Port_Log("things: no free slot of type %d left", (int)type);
+        }
         thing = NULL;
     } else {
         SETP(g_thingManager_DARYL.freeList[type], GETP(thing->next));
@@ -1468,6 +1600,15 @@ s32 ThingManager_GetActiveCars(void **cars, s32 max) {
     count = 0;
     for (i = 0; i < 8; i++) {
         Thing *car = &THING_POOLS->cars[i].thing;
+        if (THING_IN_USE(car)) {
+            cars[count++] = car;
+        }
+    }
+    /* EXPERIMENT (Port_BattleAI.h): the extra car slots too. `max` bounds the write: the
+     * callers' buffers are 8, 16 or 32 wide, so the AI and the radar see at most that many
+     * cars, as they do today. */
+    for (i = 0; i < PORT_THING_EXTRA_CARS && count < max; i++) {
+        Thing *car = &s_portCars[i].thing;
         if (THING_IN_USE(car)) {
             cars[count++] = car;
         }

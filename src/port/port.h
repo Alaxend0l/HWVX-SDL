@@ -325,6 +325,35 @@ enum { PORT_MOUSE_LEFT = 1, PORT_MOUSE_RIGHT = 2 };
 int Port_MouseSteerOn(void);
 void Port_MouseSteerWant(int racing);
 u32 Port_MouseSteerRead(f32 *dx, f32 *dy);
+/* The two physics guards below share one rule. Each is a row on the launcher's Settings page and
+ * is off by default; and each is on whatever the row says in a round with more cars than
+ * PORT_PHYSICS_GUARD_CARS. That is where the release's own physics stops holding up: the release
+ * puts at most 7 cars in an arena (four player slots with its 3 AI opponents, or one player with
+ * the 6 AI tiles a Battle world offers), and measured at 16 (one player and 15 AI) its substep
+ * loop runs its 102 sub-steps out in 598 frames of 3,000, frames take 218 ms, and cars end up
+ * 1,600 units under the level (HWVX-SDL/docs-pending/battle-car-ceiling.md). The game says how
+ * many cars a round has as it starts it (State_GamePlay.c). */
+#define PORT_PHYSICS_GUARD_CARS 8
+void Port_SetRoundCars(u32 cars);
+u32 Port_RoundCars(void);
+/* 1 when it is the car count, and not the Settings rows, that has the guards on (the log lines
+ * in game/ThingManager.c say so). */
+int Port_PhysicsGuardsImplied(void);
+/* The per-car substep budget (game/ThingManager.c), off by default: graphics.cfg "substeps=on|off"
+ * and the launcher's Settings page, HWVX_SUBSTEPS=1|0 wins over both the row and the car count,
+ * for one run. The release moves the world in substeps, one contact settled per substep, and caps
+ * a frame at 102 of them across every thing: one car wedged out of bounds spends them on its own
+ * zero-time contacts and every other car loses the rest of the frame (docs-pending/atom-blaster-oob-jam.md,
+ * docs-pending/battle-car-ceiling.md). On, each thing gets its own 12 contacts and the frame's
+ * shared cap becomes 12 times the things that move, so a wedged car freezes only itself. */
+int Port_SubstepBudgetOn(void);
+/* The out-of-world guard (game/Port_FallGuard.c), off by default: graphics.cfg "fallfix=on|off"
+ * and the launcher's Settings page, and the same car-count rule as the jam fix, with
+ * HWVX_FALLFIX=1|0 winning over both for one run. A car that has gone below the world's collision
+ * grid, or 10,000 units from its centre, is put back on its start tile: the release only recovers
+ * a car like that where the level's data has a kill plane (a Teleporter with flag bit 4), and
+ * worlds from Underworld to five of the Battle arenas have none. */
+int Port_FallFixOn(void);
 /* Button prompts (pad.c; game/Port_Prompts.c draws them). The setting: graphics.cfg
  * "prompts=" (g_port.prompts, the launcher's Controls), --prompts NAME and HWVX_PROMPTS=NAME
  * win for one run; names auto, original, xbox, ps, switch, keyboard. Auto follows the device

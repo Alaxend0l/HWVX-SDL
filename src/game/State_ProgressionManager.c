@@ -1,3 +1,4 @@
+#include <SDL3/SDL.h>
 #include "common.h"
 #include "Port_Proto.h"
 #include "Port_Content.h"
@@ -5,7 +6,12 @@
 #include "Port_BattleItems.h"
 #include "Port_Level.h"
 #include "Port_World.h"
+#include "Port_BattleAI.h"
 #include "World.h"
+
+/* The world's tile car array on the heap, when the round's Opponents count
+ * outgrew its AI spawn tiles (the load path below); one copy per load. */
+static TileCar *s_battleTileCars;
 
 /* The world being loaded. */
 #define WORLD() ((World *)GETP(g_worldData.world))
@@ -679,6 +685,7 @@ s32 LoadWorldProcess(char *world, s8 loaded)
                         packID = FileStreaming_LoadDataPack(GETP(GETP(WORLD()->gameData)->itemPack), 2, car->item2ID, 0);
                         if ((dp = FileStreaming_InitializeDataPack(packID, 2, 1)) == NULL)
                         {
+                            Port_Log("progression: tile %d: no item2 pack 0x%02X: the loading stops there", (int)i, (unsigned)car->item2ID);   /* EXPERIMENT */
                             return 8;
                         }
                         SETP(car->item2, DataPack_GetScript(dp, car->item2ID));
@@ -751,8 +758,96 @@ s32 LoadWorldProcess(char *world, s8 loaded)
                         }
                     }
                 }
+                /* EXPERIMENT (Port_BattleAI.h): the title screen's demo loop
+                 * (TitleScreen_RunDemoLoop) writes 0x133 = 3, which is after the test
+                 * start's `opponents=`, so here is the last word: HWVX_OPPONENTS=N. */
+                {
+                    const char *e = getenv("HWVX_OPPONENTS");
+
+                    if (e != NULL && *e != 0) {
+                        GameSettings_SetCodeVariable(0x133, 0, (s32)atoi(e));
+                    }
+                    Port_Log("progression: opponents 0x133 %d, round mode 0x12D %d, %d human"
+                             " ports: %d AI cars to activate",
+                             (int)GameSettings_GetCodeVariable(0x133, 0),
+                             (int)GameSettings_GetCodeVariable(0x12D, 0), (int)cnt,
+                             (int)((cnt < GameSettings_GetCodeVariable(0x133, 0) + 1)
+                                   ? GameSettings_GetCodeVariable(0x133, 0) + 1 - cnt : 0));
+                }
                 max = GameSettings_GetCodeVariable(0x133, 0) + 1;
                 numAIToActivate = (cnt < max) ? max - cnt : 0;
+                /* The Opponents row, past the retail world's three AI spawn
+                 * tiles (battle-car-ceiling.md: the level data is not the
+                 * wall): the tile car array is copied to the heap and its
+                 * last AI spawn repeated, so the loop below finds a tile
+                 * for every AI car the round asks for (the 16-car pools,
+                 * Port_BattleAI.h). The pack's own array is left alone. */
+                {
+                    TileCar *tc = GETP(WORLD()->tileCars);
+                    u32 k, n = WORLD()->numTileCars, last = 0, ai = 0;
+                    s32 want = numAIToActivate;
+
+                    for (k = 0; k < n; k++) {
+                        if (tc[k].port > 4) {
+                            last = k;
+                            ai++;
+                        }
+                    }
+                    if (ai != 0 && want > (s32)ai) {
+                        s32 total;
+                        TileCar *nw;
+
+                        /* an empty human slot (no car picked for it) becomes an
+                         * AI spawn, as the online path does, before the world's
+                         * last AI tile is repeated */
+                        for (k = 0; k < n; k++) {
+                            if (tc[k].port >= 1 && tc[k].port <= 4 &&
+                                GameSettings_GetCodeVariable(0xCB, tc[k].port) == -1) {
+                                tc[k].port = 6;
+                                last = k;
+                                ai++;
+                            }
+                        }
+                        total = (s32)n + want - (s32)ai;
+                        if (total > PORT_AI_MAX) {
+                            total = PORT_AI_MAX;
+                        }
+                        nw = SDL_realloc(s_battleTileCars, (size_t)total * sizeof(*nw));
+                        if (nw != NULL) {
+                            f32 yaw = tc[last].rotY;
+                            s32 d;
+
+                            memcpy(nw, tc, (size_t)n * sizeof(*nw));
+                            for (k = n; k < (u32)total; k++) {
+                                d = (s32)(k - n);
+                                nw[k] = tc[last];
+                                nw[k].car.h = 0;
+                                /* mode stays the tile's own: the spawn loop ends
+                                 * every tile with ActionVehicleChangeMode(car->mode),
+                                 * whose case 0 means "despawn" (Action.c) — zeroing
+                                 * it here created each copy and released it again
+                                 * before the round began */
+                                /* distinct spawn ports, as an appended level's
+                                 * starts have (the world's own AI tiles share
+                                 * port 6, but a round of 16 keys its per-port
+                                 * state, 0x193 and friends, by it) */
+                                nw[k].port = (u8)(7 + d);
+                                /* and fan the one tile's point out across it,
+                                 * four side by side and each row of four
+                                 * ahead of the last */
+                                nw[k].pos.x = tc[last].pos.x - SDL_cosf(yaw) * (f32)((d % 4) * 24 - 36)
+                                              + SDL_sinf(yaw) * (f32)(d / 4 * 40);
+                                nw[k].pos.z = tc[last].pos.z + SDL_sinf(yaw) * (f32)((d % 4) * 24 - 36)
+                                              + SDL_cosf(yaw) * (f32)(d / 4 * 40);
+                            }
+                            s_battleTileCars = nw;
+                            SETP(WORLD()->tileCars, nw);
+                            WORLD()->numTileCars = (u32)total;
+                            Port_Log("progression: %d tile cars: %d AI spawns for %d opponents",
+                                     (int)total, (int)ai + (int)(total - (s32)n), (int)want);
+                        }
+                    }
+                }
             }
             else
             {
@@ -798,14 +893,45 @@ s32 LoadWorldProcess(char *world, s8 loaded)
                     {
                         if (--numAIToActivate < 0)
                         {
+                            Port_Log("progression: tile %u port %u: the AI budget is used up",
+                                     (unsigned)(iterationNum - 1), (unsigned)car->port);   /* EXPERIMENT */
                             return curLoadingState;
                         }
                     }
+                    Port_Log("progression: tile %u port %u: vehicle id %d of %u",   /* EXPERIMENT */
+                             (unsigned)(iterationNum - 1), (unsigned)car->port, (int)id, (unsigned)car->maxVehicle);
                     dp = FileStreaming_InitializeDataPack(FileStreaming_LoadDataPack(name, 0, id, 0), 0, 1);
                     car->vehicle = id;
                     if (dp == NULL)
                     {
-                        return 8;
+                        /* EXPERIMENT (Port_BattleAI.h): the pick has no pack. Two ways that
+                         * happens: `maxVehicle` is the tile's own count, which can run past the
+                         * ids the world's vehicle pack list has; and the pack slots
+                         * (g_MaxStreamingDataPacks[0], 8) run out before the cars do, so the 9th
+                         * car of a round has no slot for its vehicle. Retail returns 8 from the
+                         * loading state there, and the loading screen waits for ever. Try the
+                         * tile's other ids rather than one fixed car: the first version of this
+                         * took the player's own vehicle for every tile that missed, so a 16-car
+                         * Battle had 8 of its 15 AI cars on the player's car. */
+                        static u32 s_missed;
+                        s32 num = (s32)car->maxVehicle + 1;
+                        s32 tries;
+
+                        for (tries = 1; tries <= num && dp == NULL; tries++) {
+                            id = (cnt + tries * 3 + (s32)iterationNum) % (num > 0 ? num : 1);
+                            dp = FileStreaming_InitializeDataPack(FileStreaming_LoadDataPack(name, 0, id, 0), 0, 1);
+                        }
+                        car->vehicle = id;
+                        if (dp == NULL)
+                        {
+                            Port_Log("progression: tile %u: no vehicle pack for any id: the loading stops there",
+                                     (unsigned)(iterationNum - 1));
+                            return 8;
+                        }
+                        if (s_missed++ == 0) {
+                            Port_Log("progression: a tile's vehicle id has no pack: taking the world's other"
+                                     " vehicles (id %d, tile's maxVehicle %u)", (int)id, (unsigned)car->maxVehicle);
+                        }
                     }
                     SETP(car->info, DataPack_GetScript(dp, id));
                 }

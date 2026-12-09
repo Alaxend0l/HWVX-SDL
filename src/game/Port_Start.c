@@ -8,7 +8,7 @@
  *                                   options, opened at world W
  *   HWVX_START=carselect[:mode=M][,car=N][,world=W]   M's car select
  *   HWVX_START=itemselect[:mode=M][,car=N][,item=I]   the item select
- *   HWVX_START=race[:mode=M][,world=W][,car=N][,item=I][,players=P][,gadgets=G]
+ *   HWVX_START=race[:mode=M][,world=W][,car=N][,item=I][,players=P][,gadgets=G][,opponents=O]
  *   (N and I: numbers, or a mod's car or item by its uid://)
  *                                   P (1-4, default 1) local players on ports
  *                                   1-P, all with car N and item I, as the
@@ -16,6 +16,10 @@
  *                                   mpdrag: split screen)
  *                                   G (0-2) the Gadgets option: none,
  *                                   original, random
+ *                                   O the Opponents option (a battle's AI cars):
+ *                                   the menu's row only steps 1-3, this goes
+ *                                   past it, so a level with more AI starts can
+ *                                   be tested
  *
  * M: adventure (or mission), challenge, drag, battle, joyride (default);
  * mpdrag and mpbattle, the multi-player progressions, for race only.
@@ -417,7 +421,8 @@ static int StartTitle(void *script) {
     const char *e = SDL_getenv("HWVX_START");
     char mode[16], world[64] = "0", modeName[16] = "joyride";
     const char *args, *name;
-    s32 car = 0, item = 0, players = 1, w, p, gadgets = -1;
+    s32 car = 0, item = 0, players = 1, w, p, gadgets = -1, opponents = -1;
+    s32 roundTime = -1, killsToWin = -1;   /* EXPERIMENT: to end a round on purpose */
     Found f;
     size_t len, m;
 
@@ -443,6 +448,12 @@ static int StartTitle(void *script) {
             players = SDL_clamp(SDL_atoi(val), 1, 4);
         } else if (SDL_strcmp(key, "gadgets") == 0) {
             gadgets = SDL_clamp(SDL_atoi(val), 0, 2);
+        } else if (SDL_strcmp(key, "opponents") == 0) {
+            opponents = SDL_clamp(SDL_atoi(val), 0, 63);
+        } else if (SDL_strcmp(key, "time") == 0) {   /* EXPERIMENT: the round's clock, 0 = none */
+            roundTime = SDL_clamp(SDL_atoi(val), 0, 3600);
+        } else if (SDL_strcmp(key, "kills") == 0) {  /* EXPERIMENT: kills to win the round */
+            killsToWin = SDL_clamp(SDL_atoi(val), 0, 99);
         } else if (SDL_strcmp(key, "item") == 0) {
             item = ContentArg(PORT_CONTENT_ITEM, val);
         } else if (SDL_strcmp(key, "mode") == 0) {
@@ -497,6 +508,15 @@ static int StartTitle(void *script) {
     if (gadgets >= 0) {
         GameSettings_SetCodeVariable(0x134, 0, gadgets);   /* port: HWVX_START=...,gadgets=N */
     }
+    if (roundTime >= 0) {
+        GameSettings_SetCodeVariable(0x12E, 0, roundTime);   /* EXPERIMENT: ...,time=N the round's
+                                                              * clock; the progression's own options
+                                                              * leave it 0, which means no clock at
+                                                              * all (GameRules.c: g_pTimer = NULL) */
+    }
+    if (killsToWin >= 0) {
+        GameSettings_SetCodeVariable(0x12F, 0, killsToWin);   /* EXPERIMENT: ...,kills=N */
+    }
     StateProgressionManager_SetProgressionID(p, w);
     GameSettings_SetCodeVariable(0xCB, 1, car);
     GameSettings_SetCodeVariable(0xCC, 1, item);
@@ -537,8 +557,8 @@ static int StartTitle(void *script) {
     if (SDL_strcmp(mode, "race") == 0) {
         s32 port;
 
-        Port_Log("start: race, %s (progression %d) world %d, car %d item %d, %d player%s", modeName, (int)p, (int)w,
-                 (int)car, (int)item, (int)players, players == 1 ? "" : "s");
+        Port_Log("start: race, %s (progression %d) world %d, car %d item %d, %d player%s, %d opponents", modeName,
+                 (int)p, (int)w, (int)car, (int)item, (int)players, players == 1 ? "" : "s", (int)opponents);
         /* the other players as the split car select leaves them: a car, an
          * item and ready (0xC9 = 3); the race counts the ports with a car */
         for (port = 2; port <= players; port++) {

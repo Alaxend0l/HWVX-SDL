@@ -5,6 +5,7 @@
 #include "CarA.h"
 #include "Port_Online.h"
 #include "Port_OnlineProtocol.h"
+#include "Port_BattleAI.h"      /* EXPERIMENT: the extra AI car players */
 
 extern u8 g_playerManager[0x20E0];
 extern u8 *g_pPlayerManager;     /* = g_playerManager */
@@ -27,6 +28,11 @@ _Static_assert(offsetof(PlayerPools, active) == 0x20D8, "PlayerPools.active");
 /* port: online, human players 5 to 8 (Port_Online.c). Only in the free list while a
  * session is on, after the pool's four, so those are taken first as offline. */
 static u8 s_portOnlineHumans[ONLINE_MAX_PLAYERS - RETAIL_PLAYERS][0x158] __attribute__((aligned(16)));
+
+/* EXPERIMENT (Port_BattleAI.h): AI car players past the pool's four, for a battle with
+ * more opponents than the retail 4. Pushed onto the same free list after the pool's, so
+ * the retail slots are taken first; the pool's offsets are untouched. */
+static u8 s_portAICars[PORT_AI_EXTRA][0x670] __attribute__((aligned(16)));
 
 /* The camera each human pool slot last chose (button 12 in Player_Heartbeat);
  * NewHumanPlayer applies it, so a new level starts on that camera. The demo
@@ -148,6 +154,15 @@ void PlayerManager_Init(void) {
     }
     for (i = 0; i < 4; i++) {
         player = (Player *)pm->cars[i];
+        SETP(player->controlReader, AI_Car_Heartbeat);
+        SETP(player->init, AI_Car_Init);
+        SETP(player->heartbeat, Player_Heartbeat);
+        PlayerManager_Push(&pm->free, player);
+    }
+    /* EXPERIMENT (Port_BattleAI.h): the extra AI car players, after the pool's four, so
+     * those are still the ones taken first. */
+    for (i = 0; i < PORT_AI_EXTRA; i++) {
+        player = (Player *)s_portAICars[i];
         SETP(player->controlReader, AI_Car_Heartbeat);
         SETP(player->init, AI_Car_Init);
         SETP(player->heartbeat, Player_Heartbeat);

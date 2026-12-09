@@ -74,6 +74,7 @@
 #include "Port_Content.h"
 #include "Interface.h"
 #include "Port_Online.h"
+#include "Port_BattleAI.h"
 #include "Port_BattleItems.h"
 
 /* The Options screen ("Game Settings"), found by its rows' texts rather than
@@ -2226,6 +2227,95 @@ static int BuildWeapons(const InterfaceHeader *h, const IfaceObjectDef *objs, co
     return 1;
 }
 
+/* ---- The kill target and kill counts: up to 99 ---------------------------
+ * The game's own rules take any kill target (GameRules.c reads code variable
+ * 0x12F as it is, and a level's rules `kills: 99` wins at 99), but the
+ * screens name the values with a pack list of "0".."30" (the Battle Options'
+ * Score row - a const the Accept event copies to 0x12F - and the battle
+ * HUD's target) or "0".."35" (the HUD's kill tally and the round screen's
+ * per-port counts, code variable 0x193), and the variables wrap at 30 or 35
+ * (InterfaceManager.c steps and refreshes wrap to the pack's min..max). The
+ * ranges and the lists are widened in place, as the content patches widen
+ * the car, item and track ranges (Port_ContentData.c): every such list reads
+ * one shared "0".."99" table. */
+
+#define KILL_TARGET_MAX 99
+
+static char s_killStr[KILL_TARGET_MAX + 1][4];      /* "0".."99" */
+static PTR32(char) s_killSlots[KILL_TARGET_MAX + 1];
+static u32 s_killTexts[KILL_TARGET_MAX + 1];
+
+static void KillList(IfaceStringList *l) {
+    u32 i;
+
+    if (s_killTexts[0] == 0) {
+        for (i = 0; i <= KILL_TARGET_MAX; i++) {
+            snprintf(s_killStr[i], sizeof(s_killStr[i]), "%u", (unsigned)i);
+            SETP(s_killSlots[i], s_killStr[i]);
+            s_killTexts[i] = HND(&s_killSlots[i]);
+        }
+    }
+    l->count = KILL_TARGET_MAX + 1;
+    SETP(l->texts, s_killTexts);
+}
+
+/* The value text of the row labelled `label` (its list's variable, its
+ * count 31 or 36): the variable wraps to min..99 and the list names 0..99. */
+static void KillRow(InterfaceHeader *h, u32 label) {
+    IfaceObjectDef *objs = GETP(h->objects);
+    IfaceVarList *vl = GETP(h->vars);
+    const IfaceText *t;
+    IfaceStringList *l;
+    IfaceVar *v;
+
+    if (objs == NULL || vl == NULL || label == NONE || label + 1 >= h->numObjects) {
+        return;
+    }
+    t = objs[label + 1].type == IFACE_DEF_TEXT ? GETP(objs[label + 1].sub) : NULL;
+    l = t != NULL && t->listMode == 1 ? GETP(t->list) : NULL;
+    if (l == NULL || !l->fromVar || l->var >= vl->count || l->count < 31 || l->count > 36) {
+        return;
+    }
+    v = &GETP(vl->vars)[l->var];
+    if (v->max == 30 || v->max == 35) {
+        v->max = KILL_TARGET_MAX;
+        KillList(l);
+    }
+}
+
+/* The code variables and their lists, on every screen as it is created:
+ * 0x12F (the kill target) and 0x193 (a port's kills). */
+static void PatchKillRanges(InterfaceHeader *h) {
+    IfaceVarList *vl = GETP(h->vars);
+    const IfaceObjectDef *objs = GETP(h->objects);
+    u8 vars[256 / 8];
+    u32 i, j;
+
+    if (vl == NULL) {
+        return;
+    }
+    memset(vars, 0, sizeof(vars));
+    for (i = 0; i < vl->count && i < 256; i++) {
+        IfaceVar *v = &GETP(vl->vars)[i];
+        const IfaceCodeVar *cv = v->type == IFACE_VAR_CODE ? GETP(v->code) : NULL;
+
+        if (cv != NULL && (cv->id == 0x12F || cv->id == 0x193) && (v->max == 30 || v->max == 35)) {
+            v->max = KILL_TARGET_MAX;
+            vars[i / 8] |= (u8)(1u << (i % 8));
+        }
+    }
+    for (i = 0; objs != NULL && i < h->numObjects; i++) {
+        const IfaceText *t = objs[i].type == IFACE_DEF_TEXT ? GETP(objs[i].sub) : NULL;
+        IfaceStringList *l = t != NULL && t->listMode == 1 ? GETP(t->list) : NULL;
+
+        if (l != NULL && l->fromVar && l->var < 256 && (vars[l->var / 8] >> (l->var % 8) & 1) &&
+            l->count >= 31 && l->count <= 36) {
+            KillList(l);
+        }
+    }
+    KillRow(h, FindText(objs, h->numObjects, "Score", 1));
+}
+
 static void PatchBattleOptions(InterfaceHeader *h) {
     IfaceObjectDef *objs;
     BattleRow rows[BATTLE_MAX_ROWS];
@@ -2264,6 +2354,37 @@ static void PatchBattleOptions(InterfaceHeader *h) {
 
     memcpy(s_battleObjs, objs, n * sizeof(IfaceObjectDef));
     opponents = FindText(objs, n, "Opponents", 1);
+    if (opponents != NONE && opponents + 1 < n) {
+        /* the Opponents row: the pack's variable wraps at 3 and its list
+         * names "1".."3"; the round's cars go to PORT_AI_MAX (16), so the
+         * row wraps to 15 and names 0..15 (the list is numeric, as the
+         * kill-target lists are; State_ProgressionManager.c repeats the
+         * world's AI spawn tile for the extra cars) */
+        IfaceText *t = s_battleObjs[opponents + 1].type == IFACE_DEF_TEXT
+                           ? GETP(s_battleObjs[opponents + 1].sub) : NULL;
+        IfaceStringList *l = t != NULL && t->listMode == 1 ? GETP(t->list) : NULL;
+        IfaceVarList *avl = GETP(h->vars);
+        IfaceVar *v = l != NULL && l->fromVar && avl != NULL && l->var < avl->count
+                          ? &GETP(avl->vars)[l->var] : NULL;
+
+        if (v != NULL && v->type == IFACE_VAR_CONST && v->max == 3 && l->count >= 4 && l->count <= 5) {
+            static char oppStr[PORT_AI_MAX][3];       /* "0".."15" */
+            static PTR32(char) oppSlots[PORT_AI_MAX];
+            static u32 oppTexts[PORT_AI_MAX];
+            u32 j;
+
+            if (oppTexts[0] == 0) {
+                for (j = 0; j < PORT_AI_MAX; j++) {
+                    snprintf(oppStr[j], sizeof(oppStr[j]), "%u", (unsigned)j);
+                    SETP(oppSlots[j], oppStr[j]);
+                    oppTexts[j] = HND(&oppSlots[j]);
+                }
+            }
+            v->max = PORT_AI_MAX - 1;
+            l->count = PORT_AI_MAX;
+            SETP(l->texts, oppTexts);
+        }
+    }
     if (Port_OnlineActive() && opponents != NONE) {
         HideRow(s_battleObjs, objs, n, opponents, &s_battleHide);
     }
@@ -2659,6 +2780,7 @@ void Port_MenuPatch(InterfaceHeader *h) {
     Port_CarouselPatch(h);   /* world, car and weapon select: more windows */
     PatchPauseMenu(h);
     PatchBattleOptions(h);
+    PatchKillRanges(h);   /* the kill target and kill counts: the screens' 30/35 up to 99 */
     if (h == &s_olConnect.h) {
         if (s_olAddress[0] == 0) {
             Port_LoadOnlineAddress(s_olAddress, sizeof(s_olAddress));
