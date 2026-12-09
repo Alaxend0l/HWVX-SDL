@@ -13,6 +13,14 @@
  * outgrew its AI spawn tiles (the load path below); one copy per load. */
 static TileCar *s_battleTileCars;
 
+/* Car ids taken this load: the repeated tiles' picks (reserved below before
+ * the world's own tiles load), so the miss fallback's other ids skip them
+ * and no two tiles end on one car. Cleared as the load starts. Sized to the
+ * registry's id ceiling: a prototype ISO's HW_Cars TOC runs past the retail
+ * 0x21 (its three extra cars are ids 33-35, Port_ContentData.c), and
+ * Port_ContentCount says how many the world can actually load. */
+static u8 s_battleCarUsed[PORT_CONTENT_ID_MAX + 1];
+
 /* The world being loaded. */
 #define WORLD() ((World *)GETP(g_worldData.world))
 
@@ -486,6 +494,7 @@ s32 LoadWorldProcess(char *world, s8 loaded)
             curLoadingState = newLoadingState;
             FileStreaming_InitializeAllQuads();
             iterationNum = 0;
+            SDL_memset(s_battleCarUsed, 0, sizeof(s_battleCarUsed));
             totalQuads = 0;
             pPlayer1Car = NULL;
             for (i = 0; i < WORLD()->numTileCars; i++)
@@ -815,9 +824,32 @@ s32 LoadWorldProcess(char *world, s8 loaded)
                         nw = SDL_realloc(s_battleTileCars, (size_t)total * sizeof(*nw));
                         if (nw != NULL) {
                             f32 yaw = tc[last].rotY;
+                            u8 used[PORT_CONTENT_ID_MAX + 1] = {0};   /* the registry's id ceiling: the world's vehiclePackList is its carsPack, whose count a prototype ISO raises past the retail 0x21 */
+                            s32 id, count = (s32)Port_ContentCount(PORT_CONTENT_CAR);
                             s32 d;
 
+                            if (count > (s32)sizeof(used)) {
+                                count = (s32)sizeof(used);
+                            }
                             memcpy(nw, tc, (size_t)n * sizeof(*nw));
+                            /* every AI tile's car, the world's three as well
+                             * as the repeats: the battle's tile table is this
+                             * heap copy and `vehicle` is a global car number
+                             * (the world's vehiclePackList is the registry's
+                             * carsPack, whose count a prototype ISO raises
+                             * past the retail 0x21), so each takes the lowest
+                             * number the human picks (0xCB) and no earlier
+                             * tile has — nothing repeats unless the round's
+                             * cars outnumber the registry's packs (16 < 33
+                             * retail, < 36 on the prototype). The s_battleCarUsed
+                             * reserve also keeps the load path's miss fallback
+                             * off these ids. */
+                            for (k = 0; k < 4; k++) {
+                                id = GameSettings_GetCodeVariable(0xCB, k + 1);
+                                if (id >= 0 && id < (s32)sizeof(used)) {
+                                    used[id] = 1;
+                                }
+                            }
                             for (k = n; k < (u32)total; k++) {
                                 d = (s32)(k - n);
                                 nw[k] = tc[last];
@@ -839,6 +871,19 @@ s32 LoadWorldProcess(char *world, s8 loaded)
                                               + SDL_sinf(yaw) * (f32)(d / 4 * 40);
                                 nw[k].pos.z = tc[last].pos.z + SDL_sinf(yaw) * (f32)((d % 4) * 24 - 36)
                                               + SDL_cosf(yaw) * (f32)(d / 4 * 40);
+                            }
+                            for (k = 0; k < (u32)total; k++) {
+                                if (nw[k].port <= 4) {
+                                    continue;   /* a human tile: the pick owns its id */
+                                }
+                                for (id = 0; id < count && used[id]; id++) {
+                                    ;
+                                }
+                                if (id < count) {
+                                    used[id] = 1;
+                                    s_battleCarUsed[id] = 1;
+                                    nw[k].vehicle = (u32)id;
+                                }
                             }
                             s_battleTileCars = nw;
                             SETP(WORLD()->tileCars, nw);
@@ -919,6 +964,9 @@ s32 LoadWorldProcess(char *world, s8 loaded)
 
                         for (tries = 1; tries <= num && dp == NULL; tries++) {
                             id = (cnt + tries * 3 + (s32)iterationNum) % (num > 0 ? num : 1);
+                            if (id >= 0 && id < (s32)sizeof(s_battleCarUsed) && s_battleCarUsed[id]) {
+                                continue;   /* a repeated tile's reserved car */
+                            }
                             dp = FileStreaming_InitializeDataPack(FileStreaming_LoadDataPack(name, 0, id, 0), 0, 1);
                         }
                         car->vehicle = id;
@@ -934,6 +982,9 @@ s32 LoadWorldProcess(char *world, s8 loaded)
                         }
                     }
                     SETP(car->info, DataPack_GetScript(dp, id));
+                    if (id >= 0 && id < (s32)sizeof(s_battleCarUsed)) {
+                        s_battleCarUsed[id] = 1;   /* taken: a later tile's fallback skips it */
+                    }
                 }
             }
             else
