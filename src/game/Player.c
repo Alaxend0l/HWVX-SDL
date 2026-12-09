@@ -4,6 +4,7 @@
  * is destroyed. */
 #include "common.h"
 #include "Port_Level.h"
+#include "Port_BattleControl.h"   /* the battle's extra tiles' hold/release */
 #include "Port_Online.h"
 #include "CarA.h"
 #include "World.h"
@@ -781,6 +782,7 @@ s32 ActionVehicleChangeControl(u32 *action) {
             Port_LevelControl(0, isHuman);   /* port: the editor's test drive */
         }
     }
+    Port_BattleControlMirror(action[0]);   /* port: the battle's extra tiles follow the same hold/release */
     return 1;
 }
 
