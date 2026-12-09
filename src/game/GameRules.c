@@ -7,6 +7,7 @@
  *   0x190 current round, 0x197 all rounds complete. */
 #include "common.h"
 #include "Port_Online.h"
+#include "Port_BattleAI.h"
 #include "CarA.h"
 #include "World.h"
 #include "ThingManager.h"
@@ -113,7 +114,7 @@ void GameRules_HeartBeat(void) {
         winner = -1;
         if (g_bInit) {
             /* give the players without a controller port (AI) a free one */
-            s8 used[8] = {0, 0, 0, 0, 0, 0, 0, 0};   /* port: 8, online's ports 5-8 */
+            s8 used[PORT_AI_MAX] = {0};   /* port: 8 online's 5-8, widened to the 16-car battle cap */
 
             numPlayers = PlayerManager_PlayerHumanCount();
             for (i = 0; i < numPlayers; i++) {
@@ -124,7 +125,7 @@ void GameRules_HeartBeat(void) {
                 player = PlayerManager_GetPlayerByIndex(i);
                 if (player->port > Port_OnlineHumanPorts()) {   /* port: online, players 5-8 are human */
                     s32 j;
-                    for (j = 0; j < 4; j++) {
+                    for (j = 0; j < PORT_AI_MAX; j++) {   /* port: past the retail four, to the battle cap */
                         if (!used[j]) {
                             used[j] = 1;
                             player->port = j + 1;
